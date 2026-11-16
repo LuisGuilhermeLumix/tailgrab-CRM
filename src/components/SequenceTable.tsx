@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { Inbox } from "lucide-react";
 import { useSequenceMetrics, type SequenceRow } from "@/hooks/useSequenceMetrics";
 import { formatCurrencyShort, formatNumber, formatPercent } from "@/lib/format";
@@ -9,6 +10,9 @@ const HEADERS = ["Mensagem", "Disparos", "Vendas", "Conversão", "Receita", "Kit
 
 const disparosText = (r: SequenceRow) => (r.disparos === null ? "—" : formatNumber(r.disparos));
 const conversaoText = (r: SequenceRow) => (r.conversao === null ? "—" : formatPercent(r.conversao, 1));
+
+/** Separador fino acima da primeira linha de remarketing, quando há linhas de carrinho antes dela */
+const startsRmkt = (rows: SequenceRow[], i: number) => rows[i].rmkt && i > 0 && !rows[i - 1].rmkt;
 
 export function SequenceTable() {
   const { rows, topKey, loading, error } = useSequenceMetrics();
@@ -38,7 +42,7 @@ export function SequenceTable() {
           </thead>
           <tbody>
             {loading ? (
-              Array.from({ length: 6 }).map((_, i) => (
+              Array.from({ length: 7 }).map((_, i) => (
                 <tr key={i} className="border-b border-[#0f0f0f]">
                   {HEADERS.map((h) => (
                     <td key={h} className="px-4 py-3.5">
@@ -54,34 +58,42 @@ export function SequenceTable() {
                 </td>
               </tr>
             ) : (
-              rows.map((r) => {
+              rows.map((r, i) => {
                 const top = r.key === topKey;
                 return (
-                  <tr
-                    key={r.key}
-                    className="border-b border-[#0f0f0f] hover:bg-white/[0.015] transition-colors"
-                    style={
-                      top
-                        ? { backgroundColor: "rgba(34,197,94,0.06)", boxShadow: `inset 2px 0 0 ${TOP_COLOR}` }
-                        : undefined
-                    }
-                  >
-                    <td className="px-4 py-3.5">
-                      <MessageLabel row={r} top={top} />
-                    </td>
-                    <Num>{disparosText(r)}</Num>
-                    <Num className="text-white font-medium">{formatNumber(r.vendas)}</Num>
-                    <Num>{conversaoText(r)}</Num>
-                    <Num
-                      className="font-semibold"
-                      style={{ color: top ? TOP_COLOR : "#fff" }}
+                  <Fragment key={r.key}>
+                    {startsRmkt(rows, i) && (
+                      <tr aria-hidden="true">
+                        <td colSpan={HEADERS.length} className="p-0">
+                          <div className="h-px bg-[#2a2a2a]" />
+                        </td>
+                      </tr>
+                    )}
+                    <tr
+                      className="border-b border-[#0f0f0f] hover:bg-white/[0.015] transition-colors"
+                      style={
+                        top
+                          ? { backgroundColor: "rgba(34,197,94,0.06)", boxShadow: `inset 2px 0 0 ${TOP_COLOR}` }
+                          : undefined
+                      }
                     >
-                      {formatCurrencyShort(r.receita)}
-                    </Num>
-                    <Num>{formatNumber(r.kit1)}</Num>
-                    <Num>{formatNumber(r.kit2)}</Num>
-                    <Num>{formatNumber(r.kit3)}</Num>
-                  </tr>
+                      <td className="px-4 py-3.5">
+                        <MessageLabel row={r} top={top} />
+                      </td>
+                      <Num>{disparosText(r)}</Num>
+                      <Num className="text-white font-medium">{formatNumber(r.vendas)}</Num>
+                      <Num>{conversaoText(r)}</Num>
+                      <Num
+                        className="font-semibold"
+                        style={{ color: top ? TOP_COLOR : "#fff" }}
+                      >
+                        {formatCurrencyShort(r.receita)}
+                      </Num>
+                      <Num>{formatNumber(r.kit1)}</Num>
+                      <Num>{formatNumber(r.kit2)}</Num>
+                      <Num>{formatNumber(r.kit3)}</Num>
+                    </tr>
+                  </Fragment>
                 );
               })
             )}
@@ -104,22 +116,23 @@ export function SequenceTable() {
             <EmptyState error={error} size={40} />
           </div>
         ) : (
-          rows.map((r) => {
+          rows.map((r, i) => {
             const top = r.key === topKey;
             return (
               <div
                 key={r.key}
                 className="py-4 space-y-3"
-                style={
-                  top
+                style={{
+                  ...(startsRmkt(rows, i) ? { borderTop: "1px solid #2a2a2a" } : {}),
+                  ...(top
                     ? {
                         backgroundColor: "rgba(34,197,94,0.06)",
                         boxShadow: `inset 2px 0 0 ${TOP_COLOR}`,
                         paddingLeft: 12,
                         paddingRight: 12,
                       }
-                    : undefined
-                }
+                    : {}),
+                }}
               >
                 <div className="flex items-center justify-between gap-2">
                   <MessageLabel row={r} top={top} />

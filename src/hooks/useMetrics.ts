@@ -1,7 +1,11 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
-import { useFilters, getActiveCategories, channelsKey, classifyUtm, utmOrClause, type SaleCategory } from './useFilters'
+import {
+  useFilters, getActiveCategories, channelsKey, classifyUtm, utmOrClause,
+  type ChannelOption, type SaleCategory,
+} from './useFilters'
 import { startOfDayUTC, endOfDayUTC } from '@/lib/dates'
+import { fetchEventRows, leadKey, parseRmktEvent, RMKT_EVENTS_LIKE, type EventRow } from '@/lib/leadEvents'
 
 function parseDollar(val: any): number {
   if (val === null || val === undefined || val === '') return 0
@@ -32,66 +36,47 @@ export interface FrontRevenue {
   pctSobreNovas:     number // recuperado / novas * 100 (0 quando não há vendas novas)
 }
 
-/** Valor total + por canal (sem RMKT) */
+/** Leads únicos: total + por canal. Quem aparece nos dois canais conta 1 no total e 1 em cada canal */
 export interface ChannelSplit {
   total: number
   sms:   number
   email: number
 }
 
-/**
- * Chave do lead, a mesma nos dois canais (muitas linhas de SMS não têm e-mail):
- * últimos 10 dígitos do telefone; sem telefone válido, o e-mail.
- */
-function leadKey(row: { number?: string | null; email?: string | null }): string | null {
-  const digits = String(row.number ?? '').replace(/\D/g, '')
-  if (digits.length >= 10) return digits.slice(-10)
-  const email = String(row.email ?? '').trim().toLowerCase()
-  return email || null
+/** Taxas de conversão do card (em %) */
+export interface ConversionRates {
+  total:     number // número grande, já na base do filtro de canal
+  sms:       number // vendas SMS / carrinhos SMS
+  email:     number // vendas Email / carrinhos Email
+  rmkt:      number // vendas RMKT / leads que receberam remarketing
+  rmktSms:   number // vendas RMKT SMS / leads que receberam remarketing por SMS
+  rmktEmail: number // vendas RMKT Email / leads que receberam remarketing por e-mail
 }
 
 const CART_EVENT_SMS   = 'abandoned_cart_01_SMS'
 const CART_EVENT_EMAIL = 'abandoned_cart_01_EMAIL'
 
-interface CartRow { Event: string; email: string | null; number: string | null }
-
-/**
- * Linhas do 1º disparo (SMS e e-mail) no período, sem os envios marcados com ignorar_envio.
- * Se a API devolver menos linhas que o total (limite de linhas do servidor), busca o restante em páginas.
- */
-async function fetchCartRows(from: string, to: string): Promise<CartRow[]> {
-  const query = () =>
-    supabase
-      .from('tailgrab_nutra_eua_CRM')
-      .select('Event, email, number', { count: 'exact' })
-      .gte('created_at', from).lte('created_at', to)
-      .in('Event', [CART_EVENT_SMS, CART_EVENT_EMAIL])
-      .eq('ignorar_envio', false)
-      .order('id', { ascending: true })
-
-  const first = await query().limit(50000)
-  if (first.error) throw first.error
-
-  const rows  = (first.data ?? []) as CartRow[]
-  const total = first.count ?? rows.length
-  const page  = rows.length
-
-  while (page > 0 && rows.length < total) {
-    const next = await query().range(rows.length, rows.length + page - 1)
-    if (next.error) throw next.error
-    const chunk = (next.data ?? []) as CartRow[]
-    if (chunk.length === 0) break
-    rows.push(...chunk)
-  }
-
-  return rows
+/** Conta leads únicos por canal a partir das linhas de disparo; linhas sem chave ou sem canal são ignoradas */
+function countLeads(rows: EventRow[], channelOf: (event: string) => 'sms' | 'email' | null): ChannelSplit {
+  const sms   = new Set<string>()
+  const email = new Set<string>()
+  const all   = new Set<string>()
+  rows.forEach((r) => {
+    const key     = leadKey(r)
+    const channel = channelOf(r.Event)
+    if (!key || !channel) return
+    ;(channel === 'sms' ? sms : email).add(key)
+    all.add(key)
+  })
+  return { total: all.size, sms: sms.size, email: email.size }
 }
 
 export interface DashboardMetrics {
-  carrinhosAbandonados: ChannelSplit // leads únicos; ignora RMKT e o filtro de canal
+  carrinhosAbandonados: ChannelSplit // leads únicos do 1º disparo; ignora RMKT e o filtro de canal
+  rmktLeads:            ChannelSplit // leads únicos que receberam remarketing; ignora o filtro de canal
   disparosFeitos:       Breakdown
   vendasRecuperadas:    Breakdown
-  taxaConversao:        ChannelSplit // vendas recuperadas / carrinhos abandonados (RMKT não tem base)
+  taxaConversao:        ConversionRates
   ticketMedio:          Breakdown
   receitaRecuperada:    Breakdown
   comissaoLumix:        number // 13% da receita total (recuperada + RMKT)
@@ -108,9 +93,10 @@ const zeroFront = (): FrontRevenue => ({
 
 const zero: DashboardMetrics = {
   carrinhosAbandonados: { total: 0, sms: 0, email: 0 },
+  rmktLeads:            { total: 0, sms: 0, email: 0 },
   disparosFeitos:    zeroBreakdown(),
   vendasRecuperadas: zeroBreakdown(),
-  taxaConversao:     { total: 0, sms: 0, email: 0 },
+  taxaConversao:     { total: 0, sms: 0, email: 0, rmkt: 0, rmktSms: 0, rmktEmail: 0 },
   ticketMedio:       zeroBreakdown(),
   receitaRecuperada: zeroBreakdown(),
   comissaoLumix: 0,
@@ -118,6 +104,183 @@ const zero: DashboardMetrics = {
 }
 
 const CATEGORIES: SaleCategory[] = ['sms', 'email', 'rmktSms', 'rmktEmail']
+
+/** Busca e calcula as métricas dos cards para o período e o filtro de canal */
+export async function loadMetrics(
+  dateFrom: string,
+  dateTo: string,
+  channels: ChannelOption[],
+): Promise<DashboardMetrics> {
+  const from = startOfDayUTC(dateFrom)
+  const to   = endOfDayUTC(dateTo)
+  const active = getActiveCategories(channels)
+
+  // ignorar_envio = true marca envios do 1º disparo feitos a leads que compraram em até 10 min
+  // (período anterior ao atraso de 10 min no n8n). Esses não contam como disparo nem como carrinho.
+  const countBase = () =>
+    supabase
+      .from('tailgrab_nutra_eua_CRM')
+      .select('id', { count: 'exact', head: true })
+      .gte('created_at', from).lte('created_at', to)
+      .eq('ignorar_envio', false)
+
+  // Carrinhos abandonados — leads únicos do 1º disparo (SMS e e-mail). NÃO entra RMKT.
+  const cartPromise = fetchEventRows(from, to, { in: [CART_EVENT_SMS, CART_EVENT_EMAIL] })
+
+  // Leads que receberam o remarketing automático (Event rmkt_NN_CANAL)
+  const rmktLeadsPromise = fetchEventRows(from, to, { like: RMKT_EVENTS_LIKE })
+
+  // Disparos tradicionais (abandoned_cart_XX_SMS / _EMAIL)
+  const smsDisparosPromise   = countBase().ilike('Event', '%abandoned_cart%SMS%')
+  const emailDisparosPromise = countBase().ilike('Event', '%abandoned_cart%EMAIL%')
+
+  // Disparos de remarketing automático (rmkt_NN_SMS / rmkt_NN_EMAIL) — não começam com abandoned_cart
+  const rmktSmsDisparosPromise   = countBase().like('Event', 'rmkt_%_SMS')
+  const rmktEmailDisparosPromise = countBase().like('Event', 'rmkt_%_EMAIL')
+
+  // Vendas: SMS + EMAIL/EMAIL_AC_* + SMS_RMKT + EMAIL_RMKT (sempre busca tudo; o filtro zera o que não é relevante)
+  const salesPromise = supabase
+    .from('tailgrab_nutra_eua_CRM')
+    .select('"($)", utm_source')
+    .gte('created_at', from).lte('created_at', to)
+    .eq('Event', 'order_paid')
+    .or(utmOrClause(['SMS', 'EMAIL_AC', 'SMS_RMKT', 'EMAIL_RMKT']))
+    .limit(50000)
+
+  const frontPromise = supabase
+    .from('tailgrab_nutra_eua_CRM')
+    .select('"($)", order_type')
+    .gte('created_at', from).lte('created_at', to)
+    .eq('Event', 'order_paid')
+    .eq('utm_source', 'FRONT')
+    .limit(50000)
+
+  const [
+    cartRows, rmktRows,
+    smsDisRes, emailDisRes, rmktSmsDisRes, rmktEmailDisRes,
+    salesRes, frontRes,
+  ] = await Promise.all([
+    cartPromise, rmktLeadsPromise,
+    smsDisparosPromise, emailDisparosPromise, rmktSmsDisparosPromise, rmktEmailDisparosPromise,
+    salesPromise, frontPromise,
+  ])
+
+  if (salesRes.error) throw salesRes.error
+  if (frontRes.error) throw frontRes.error
+
+  const carrinhosAbandonados = countLeads(cartRows, (ev) =>
+    ev === CART_EVENT_SMS ? 'sms' : ev === CART_EVENT_EMAIL ? 'email' : null,
+  )
+  const rmktLeads = countLeads(rmktRows, (ev) => {
+    const parsed = parseRmktEvent(ev)
+    return parsed ? (parsed.channel === 'SMS' ? 'sms' : 'email') : null
+  })
+
+  // Breakdowns brutos (sempre calculados)
+  const disparosRaw: Record<SaleCategory, number> = {
+    sms:       (smsDisRes as any).count ?? 0,
+    email:     (emailDisRes as any).count ?? 0,
+    rmktSms:   (rmktSmsDisRes as any).count ?? 0,
+    rmktEmail: (rmktEmailDisRes as any).count ?? 0,
+  }
+
+  const vendasRaw:  Record<SaleCategory, number> = { sms: 0, email: 0, rmktSms: 0, rmktEmail: 0 }
+  const receitaRaw: Record<SaleCategory, number> = { sms: 0, email: 0, rmktSms: 0, rmktEmail: 0 }
+  ;((salesRes.data ?? []) as any[]).forEach((r) => {
+    const cat = classifyUtm(r.utm_source)
+    if (!cat) return
+    vendasRaw[cat]++
+    receitaRaw[cat] += parseDollar(r['($)'])
+  })
+
+  // Aplica o filtro de canal: categorias inativas viram 0
+  const pick = (raw: Record<SaleCategory, number>): Record<SaleCategory, number> => ({
+    sms:       active.has('sms')       ? raw.sms       : 0,
+    email:     active.has('email')     ? raw.email     : 0,
+    rmktSms:   active.has('rmktSms')   ? raw.rmktSms   : 0,
+    rmktEmail: active.has('rmktEmail') ? raw.rmktEmail : 0,
+  })
+  const sum = (b: Record<SaleCategory, number>) => CATEGORIES.reduce((acc, c) => acc + b[c], 0)
+
+  const disparos = pick(disparosRaw)
+  const vendas   = pick(vendasRaw)
+  const receita  = pick(receitaRaw)
+
+  const totalDisparos = sum(disparos)
+  const totalVendas   = sum(vendas)
+  const totalReceita  = sum(receita)
+
+  const ticket = (v: number, r: number) => (v > 0 ? r / v : 0)
+  const taxa   = (v: number, base: number) => (base > 0 ? (v / base) * 100 : 0)
+
+  // 13% sobre a receita total (recuperada + RMKT) permitida pelo filtro
+  const comissao = totalReceita * 0.13
+
+  // FRONT separado por order_type: recorrência (subscription) x vendas novas (new_order).
+  // order_type vazio = venda anterior a 09/11/2026, quando o n8n ainda não classificava.
+  const front = zeroFront()
+  ;((frontRes.data ?? []) as any[]).forEach((r) => {
+    const valor = parseDollar(r['($)'])
+    const tipo  = String(r.order_type ?? '').trim().toLowerCase()
+    front.total += valor
+    front.totalVendas++
+    if (tipo === 'subscription') {
+      front.recorrencia += valor
+      front.recorrenciaVendas++
+    } else if (tipo === 'new_order') {
+      front.novas += valor
+      front.novasVendas++
+    } else {
+      front.semClass += valor
+      front.semClassVendas++
+    }
+  })
+  front.recuperado    = totalReceita
+  front.pctSobreTotal = front.total > 0 ? (totalReceita / front.total) * 100 : 0
+  front.pctSobreNovas = front.novas > 0 ? (totalReceita / front.novas) * 100 : 0
+
+  // Taxa de conversão.
+  // Filtro com carrinho (Todos, SMS, Email, SMS + Email): vendas recuperadas / carrinhos abandonados,
+  // na base do filtro (só SMS → carrinhos SMS; só Email → carrinhos Email; os dois → total).
+  // Filtro com Remarketing: vendas de remarketing / leads que receberam o remarketing do canal.
+  const cartAtivo  = active.has('sms') || active.has('email')
+  const vendasRmkt = vendas.rmktSms + vendas.rmktEmail
+  const baseCart =
+    active.has('sms') && active.has('email') ? carrinhosAbandonados.total
+      : active.has('sms')   ? carrinhosAbandonados.sms
+      : active.has('email') ? carrinhosAbandonados.email
+      : 0
+  const baseRmkt =
+    active.has('rmktSms') && active.has('rmktEmail') ? rmktLeads.total
+      : active.has('rmktSms')   ? rmktLeads.sms
+      : active.has('rmktEmail') ? rmktLeads.email
+      : 0
+
+  return {
+    carrinhosAbandonados,
+    rmktLeads,
+    disparosFeitos:    { total: totalDisparos, ...disparos },
+    vendasRecuperadas: { total: totalVendas,   ...vendas },
+    receitaRecuperada: { total: totalReceita,  ...receita },
+    ticketMedio: {
+      total:     ticket(totalVendas,      totalReceita),
+      sms:       ticket(vendas.sms,       receita.sms),
+      email:     ticket(vendas.email,     receita.email),
+      rmktSms:   ticket(vendas.rmktSms,   receita.rmktSms),
+      rmktEmail: ticket(vendas.rmktEmail, receita.rmktEmail),
+    },
+    taxaConversao: {
+      total:     cartAtivo ? taxa(totalVendas, baseCart) : taxa(vendasRmkt, baseRmkt),
+      sms:       taxa(vendas.sms,       carrinhosAbandonados.sms),
+      email:     taxa(vendas.email,     carrinhosAbandonados.email),
+      rmkt:      taxa(vendasRmkt,       baseRmkt),
+      rmktSms:   taxa(vendas.rmktSms,   rmktLeads.sms),
+      rmktEmail: taxa(vendas.rmktEmail, rmktLeads.email),
+    },
+    comissaoLumix: comissao,
+    front,
+  }
+}
 
 export function useMetrics() {
   const { dateFrom, dateTo, channels } = useFilters()
@@ -133,174 +296,8 @@ export function useMetrics() {
       setLoading(true)
       setError(null)
       try {
-        const from = startOfDayUTC(dateFrom)
-        const to   = endOfDayUTC(dateTo)
-        const active = getActiveCategories(channels)
-
-        // ignorar_envio = true marca envios do 1º disparo feitos a leads que compraram em até 10 min
-        // (período anterior ao atraso de 10 min no n8n). Esses não contam como disparo nem como carrinho.
-        const countEvent = (pattern: string) =>
-          supabase
-            .from('tailgrab_nutra_eua_CRM')
-            .select('id', { count: 'exact', head: true })
-            .gte('created_at', from).lte('created_at', to)
-            .ilike('Event', pattern)
-            .eq('ignorar_envio', false)
-
-        // Carrinhos abandonados — leads únicos do 1º disparo (SMS e e-mail). NÃO entra RMKT.
-        const cartPromise = fetchCartRows(from, to)
-
-        // Disparos tradicionais (abandoned_cart_XX_SMS / _EMAIL)
-        const smsDisparosPromise   = countEvent('%abandoned_cart%SMS%')
-        const emailDisparosPromise = countEvent('%abandoned_cart%EMAIL%')
-
-        // Disparos de remarketing (eventos contendo RMKT + canal)
-        const rmktSmsDisparosPromise   = countEvent('%RMKT%SMS%')
-        const rmktEmailDisparosPromise = countEvent('%RMKT%EMAIL%')
-
-        // Vendas: SMS + EMAIL/EMAIL_AC_* + SMS_RMKT + EMAIL_RMKT (sempre busca tudo; o filtro zera o que não é relevante)
-        const salesPromise = supabase
-          .from('tailgrab_nutra_eua_CRM')
-          .select('"($)", utm_source')
-          .gte('created_at', from).lte('created_at', to)
-          .eq('Event', 'order_paid')
-          .or(utmOrClause(['SMS', 'EMAIL_AC', 'SMS_RMKT', 'EMAIL_RMKT']))
-          .limit(50000)
-
-        const frontPromise = supabase
-          .from('tailgrab_nutra_eua_CRM')
-          .select('"($)", order_type')
-          .gte('created_at', from).lte('created_at', to)
-          .eq('Event', 'order_paid')
-          .eq('utm_source', 'FRONT')
-          .limit(50000)
-
-        const [
-          cartRows,
-          smsDisRes, emailDisRes, rmktSmsDisRes, rmktEmailDisRes,
-          salesRes, frontRes,
-        ] = await Promise.all([
-          cartPromise,
-          smsDisparosPromise, emailDisparosPromise, rmktSmsDisparosPromise, rmktEmailDisparosPromise,
-          salesPromise, frontPromise,
-        ])
-
-        if (salesRes.error) throw salesRes.error
-        if (frontRes.error) throw frontRes.error
-
-        if (cancelled) return
-
-        // Um lead que recebeu SMS e e-mail conta 1 no total, 1 em SMS e 1 em Email
-        // (por isso sms + email pode ser maior que o total).
-        const cartSmsLeads   = new Set<string>()
-        const cartEmailLeads = new Set<string>()
-        const cartAllLeads   = new Set<string>()
-        cartRows.forEach((r) => {
-          const key = leadKey(r)
-          if (!key) return
-          if (r.Event === CART_EVENT_SMS) cartSmsLeads.add(key)
-          else if (r.Event === CART_EVENT_EMAIL) cartEmailLeads.add(key)
-          else return
-          cartAllLeads.add(key)
-        })
-        const carrinhosAbandonados: ChannelSplit = {
-          total: cartAllLeads.size,
-          sms:   cartSmsLeads.size,
-          email: cartEmailLeads.size,
-        }
-
-        // Breakdowns brutos (sempre calculados)
-        const disparosRaw: Record<SaleCategory, number> = {
-          sms:       (smsDisRes as any).count ?? 0,
-          email:     (emailDisRes as any).count ?? 0,
-          rmktSms:   (rmktSmsDisRes as any).count ?? 0,
-          rmktEmail: (rmktEmailDisRes as any).count ?? 0,
-        }
-
-        const vendasRaw:  Record<SaleCategory, number> = { sms: 0, email: 0, rmktSms: 0, rmktEmail: 0 }
-        const receitaRaw: Record<SaleCategory, number> = { sms: 0, email: 0, rmktSms: 0, rmktEmail: 0 }
-        ;((salesRes.data ?? []) as any[]).forEach((r) => {
-          const cat = classifyUtm(r.utm_source)
-          if (!cat) return
-          vendasRaw[cat]++
-          receitaRaw[cat] += parseDollar(r['($)'])
-        })
-
-        // Aplica o filtro de canal: categorias inativas viram 0
-        const pick = (raw: Record<SaleCategory, number>): Record<SaleCategory, number> => ({
-          sms:       active.has('sms')       ? raw.sms       : 0,
-          email:     active.has('email')     ? raw.email     : 0,
-          rmktSms:   active.has('rmktSms')   ? raw.rmktSms   : 0,
-          rmktEmail: active.has('rmktEmail') ? raw.rmktEmail : 0,
-        })
-        const sum = (b: Record<SaleCategory, number>) => CATEGORIES.reduce((acc, c) => acc + b[c], 0)
-
-        const disparos = pick(disparosRaw)
-        const vendas   = pick(vendasRaw)
-        const receita  = pick(receitaRaw)
-
-        const totalDisparos = sum(disparos)
-        const totalVendas   = sum(vendas)
-        const totalReceita  = sum(receita)
-
-        const ticket = (v: number, r: number) => (v > 0 ? r / v : 0)
-        const taxa   = (v: number, base: number) => (base > 0 ? (v / base) * 100 : 0)
-
-        // 13% sobre a receita total (recuperada + RMKT) permitida pelo filtro
-        const comissao = totalReceita * 0.13
-
-        // FRONT separado por order_type: recorrência (subscription) x vendas novas (new_order).
-        // order_type vazio = venda anterior a 09/11/2026, quando o n8n ainda não classificava.
-        const front = zeroFront()
-        ;((frontRes.data ?? []) as any[]).forEach((r) => {
-          const valor = parseDollar(r['($)'])
-          const tipo  = String(r.order_type ?? '').trim().toLowerCase()
-          front.total += valor
-          front.totalVendas++
-          if (tipo === 'subscription') {
-            front.recorrencia += valor
-            front.recorrenciaVendas++
-          } else if (tipo === 'new_order') {
-            front.novas += valor
-            front.novasVendas++
-          } else {
-            front.semClass += valor
-            front.semClassVendas++
-          }
-        })
-        front.recuperado    = totalReceita
-        front.pctSobreTotal = front.total > 0 ? (totalReceita / front.total) * 100 : 0
-        front.pctSobreNovas = front.novas > 0 ? (totalReceita / front.novas) * 100 : 0
-
-        setMetrics({
-          carrinhosAbandonados,
-          disparosFeitos:    { total: totalDisparos, ...disparos },
-          vendasRecuperadas: { total: totalVendas,   ...vendas },
-          receitaRecuperada: { total: totalReceita,  ...receita },
-          ticketMedio: {
-            total:     ticket(totalVendas,      totalReceita),
-            sms:       ticket(vendas.sms,       receita.sms),
-            email:     ticket(vendas.email,     receita.email),
-            rmktSms:   ticket(vendas.rmktSms,   receita.rmktSms),
-            rmktEmail: ticket(vendas.rmktEmail, receita.rmktEmail),
-          },
-          // Taxa = vendas recuperadas / carrinhos abandonados (leads únicos).
-          // Total usa a base do filtro: só SMS → carrinhos SMS; só Email → carrinhos Email; os dois → total.
-          // RMKT não parte de carrinho abandonado, então não tem taxa (filtro só RMKT → base 0).
-          taxaConversao: {
-            total: taxa(
-              totalVendas,
-              active.has('sms') && active.has('email') ? carrinhosAbandonados.total
-                : active.has('sms')   ? carrinhosAbandonados.sms
-                : active.has('email') ? carrinhosAbandonados.email
-                : 0,
-            ),
-            sms:   taxa(vendas.sms,   carrinhosAbandonados.sms),
-            email: taxa(vendas.email, carrinhosAbandonados.email),
-          },
-          comissaoLumix: comissao,
-          front,
-        })
+        const result = await loadMetrics(dateFrom, dateTo, channels)
+        if (!cancelled) setMetrics(result)
       } catch (e: any) {
         if (!cancelled) setError(e.message ?? 'Erro ao buscar dados')
       } finally {

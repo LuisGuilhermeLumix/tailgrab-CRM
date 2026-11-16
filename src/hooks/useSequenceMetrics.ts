@@ -2,9 +2,10 @@ import { useEffect, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import {
   useFilters, getUtmFilter, getActiveCategories, utmOrClause, classifyUtm, channelsKey,
-  type SaleCategory,
+  type ChannelOption, type SaleCategory,
 } from './useFilters'
 import { startOfDayUTC, endOfDayUTC } from '@/lib/dates'
+import { fetchEventRows, parseRmktEvent, RMKT_EVENTS_LIKE } from '@/lib/leadEvents'
 
 function parseDollar(val: any): number {
   if (val === null || val === undefined || val === '') return 0
@@ -18,7 +19,9 @@ export interface SequenceRow {
   key:       string
   label:     string
   channel:   SequenceChannel
-  /** null = mensagem sem disparo nessa tabela (RMKT e "Sem identificação") */
+  /** true nas mensagens de remarketing automático (RMKT SMS 01...) */
+  rmkt:      boolean
+  /** null = venda sem mensagem identificada ("Sem identificação"), não tem disparo para comparar */
   disparos:  number | null
   vendas:    number
   /** vendas ÷ disparos × 100; null quando não há disparo para comparar */
@@ -64,27 +67,152 @@ type Draft = SequenceRow & { group: number; order: number }
 const channelOf = (cat: SaleCategory): SequenceChannel =>
   cat === 'sms' || cat === 'rmktSms' ? 'SMS' : 'Email'
 
+/** Linha de uma mensagem de remarketing (SMS_RMKT_01 ↔ Event rmkt_01_SMS), começando zerada */
+function rmktDraft(code: 'SMS' | 'EMAIL', num: string): Draft {
+  const cat: SaleCategory = code === 'SMS' ? 'rmktSms' : 'rmktEmail'
+  const channel = channelOf(cat)
+  return {
+    key: `${code}_RMKT_${num}`,
+    label: `RMKT ${channel} ${num}`,
+    channel,
+    rmkt: true,
+    disparos: 0,
+    vendas: 0, conversao: 0, receita: 0, kit1: 0, kit2: 0, kit3: 0,
+    group: GROUP_ORDER[cat],
+    order: parseInt(num, 10),
+  }
+}
+
 /**
  * Identifica a mensagem a partir do sequence_step. Só vale quando bate com o canal da venda
  * (utm_source); senão a venda cai em "Sem identificação" do próprio canal — assim a soma de
  * vendas é sempre igual à do card "Vendas Recuperadas".
  */
-function identify(sequenceStep: unknown, cat: SaleCategory): { key: string; label: string; order: number } | null {
+function identify(sequenceStep: unknown, cat: SaleCategory): { key: string; code: 'SMS' | 'EMAIL'; num: string } | null {
   const m = String(sequenceStep ?? '').trim().toUpperCase().match(/^(SMS|EMAIL)_(AC|RMKT)_(\d+)/)
   if (!m) return null
   const stepCat: SaleCategory =
     m[2] === 'AC' ? (m[1] === 'SMS' ? 'sms' : 'email') : (m[1] === 'SMS' ? 'rmktSms' : 'rmktEmail')
   if (stepCat !== cat) return null
-  const num     = m[3].padStart(2, '0')
-  const channel = channelOf(cat)
-  const key     = `${m[1]}_${m[2]}_${num}`
+  const num = m[3].padStart(2, '0')
+  const key = `${m[1]}_${m[2]}_${num}`
   // Mensagem de carrinho fora da sequência fixa (ex.: EMAIL_AC_04) também vai para "Sem identificação"
   if (m[2] === 'AC' && !CART_STEP_KEYS.has(key)) return null
-  return {
-    key,
-    label: m[2] === 'RMKT' ? `RMKT ${channel} ${num}` : `${channel} ${num}`,
-    order: parseInt(m[3], 10),
+  return { key, code: m[1] as 'SMS' | 'EMAIL', num }
+}
+
+/** Busca e monta as linhas da tabela "Desempenho por mensagem" para o período e o filtro de canal */
+export async function loadSequenceRows(
+  dateFrom: string,
+  dateTo: string,
+  channels: ChannelOption[],
+): Promise<{ rows: SequenceRow[]; topKey: string | null }> {
+  const from   = startOfDayUTC(dateFrom)
+  const to     = endOfDayUTC(dateTo)
+  const active = getActiveCategories(channels)
+  const keys   = getUtmFilter(channels)
+
+  // Disparos de carrinho: uma contagem por evento (head) para não bater no limite de linhas
+  const steps = CART_STEPS.filter((s) => active.has(s.category))
+  const countPromises = steps.map((s) =>
+    supabase
+      .from('tailgrab_nutra_eua_CRM')
+      .select('id', { count: 'exact', head: true })
+      .gte('created_at', from).lte('created_at', to)
+      .eq('Event', s.event)
+      .or('ignorar_envio.is.null,ignorar_envio.eq.false'),
+  )
+
+  // Disparos de remarketing: traz os Events rmkt_NN_CANAL do período e conta por mensagem
+  const rmktAtivo = active.has('rmktSms') || active.has('rmktEmail')
+  const rmktPromise = rmktAtivo ? fetchEventRows(from, to, { like: RMKT_EVENTS_LIKE }) : Promise.resolve([])
+
+  const salesPromise = keys.length
+    ? supabase
+        .from('tailgrab_nutra_eua_CRM')
+        .select('utm_source, sequence_step, kit, "($)"')
+        .gte('created_at', from).lte('created_at', to)
+        .eq('Event', 'order_paid')
+        .or(utmOrClause(keys))
+        .limit(50000)
+    : Promise.resolve({ data: [] as any[], error: null })
+
+  const [salesRes, rmktRows, ...countRes] = await Promise.all([salesPromise, rmktPromise, ...countPromises])
+
+  if (salesRes.error) throw salesRes.error
+  countRes.forEach((r) => { if (r.error) throw r.error })
+
+  const map = new Map<string, Draft>()
+  steps.forEach((s, i) => {
+    map.set(s.key, {
+      key: s.key, label: s.label, channel: s.channel, rmkt: false,
+      disparos: countRes[i].count ?? 0,
+      vendas: 0, conversao: 0, receita: 0, kit1: 0, kit2: 0, kit3: 0,
+      group: GROUP_ORDER[s.category], order: i,
+    })
+  })
+
+  // RMKT SMS 01 é linha fixa (mesmo com 0 disparos e 0 vendas); as demais só entram com disparo ou venda
+  if (active.has('rmktSms')) {
+    const fixed = rmktDraft('SMS', '01')
+    map.set(fixed.key, fixed)
   }
+  rmktRows.forEach((r) => {
+    const parsed = parseRmktEvent(r.Event)
+    if (!parsed || !active.has(parsed.channel === 'SMS' ? 'rmktSms' : 'rmktEmail')) return
+    const draft = rmktDraft(parsed.channel, parsed.num)
+    const row   = map.get(draft.key) ?? draft
+    row.disparos = (row.disparos ?? 0) + 1
+    map.set(row.key, row)
+  })
+
+  ;((salesRes.data ?? []) as any[]).forEach((r) => {
+    const cat = classifyUtm(r.utm_source)
+    if (!cat || !active.has(cat)) return
+
+    const channel = channelOf(cat)
+    const id      = identify(r.sequence_step, cat)
+    const key     = id ? id.key : `UNKNOWN_${channel}`
+
+    let row = map.get(key)
+    if (!row) {
+      // Só chega aqui: mensagem RMKT sem disparo no período, ou venda sem mensagem identificada
+      row = id
+        ? rmktDraft(id.code, id.num)
+        : {
+            key,
+            label: `Sem identificação (${channel})`,
+            channel,
+            rmkt: false,
+            disparos: null,
+            vendas: 0, conversao: null, receita: 0, kit1: 0, kit2: 0, kit3: 0,
+            group: 4,
+            order: channel === 'SMS' ? 0 : 1,
+          }
+      map.set(key, row)
+    }
+
+    row.vendas++
+    row.receita += parseDollar(r['($)'])
+    const kit = Number(r.kit)
+    if (kit === 1) row.kit1++
+    else if (kit === 2) row.kit2++
+    else if (kit === 3) row.kit3++
+  })
+
+  const drafts = Array.from(map.values()).sort((a, b) => a.group - b.group || a.order - b.order)
+
+  let topKey: string | null = null
+  let topReceita = 0
+  drafts.forEach((d) => {
+    if (d.disparos !== null) d.conversao = d.disparos > 0 ? (d.vendas / d.disparos) * 100 : 0
+    if (d.receita > topReceita) {
+      topReceita = d.receita
+      topKey = d.key
+    }
+  })
+
+  return { rows: drafts.map(({ group: _g, order: _o, ...row }) => row), topKey }
 }
 
 export function useSequenceMetrics() {
@@ -102,89 +230,10 @@ export function useSequenceMetrics() {
       setLoading(true)
       setError(null)
       try {
-        const from   = startOfDayUTC(dateFrom)
-        const to     = endOfDayUTC(dateTo)
-        const active = getActiveCategories(channels)
-        const keys   = getUtmFilter(channels)
-
-        // Disparos: uma contagem por evento (head) para não bater no limite de linhas
-        const steps = CART_STEPS.filter((s) => active.has(s.category))
-        const countPromises = steps.map((s) =>
-          supabase
-            .from('tailgrab_nutra_eua_CRM')
-            .select('id', { count: 'exact', head: true })
-            .gte('created_at', from).lte('created_at', to)
-            .eq('Event', s.event)
-            .or('ignorar_envio.is.null,ignorar_envio.eq.false'),
-        )
-
-        const salesPromise = keys.length
-          ? supabase
-              .from('tailgrab_nutra_eua_CRM')
-              .select('utm_source, sequence_step, kit, "($)"')
-              .gte('created_at', from).lte('created_at', to)
-              .eq('Event', 'order_paid')
-              .or(utmOrClause(keys))
-              .limit(50000)
-          : Promise.resolve({ data: [] as any[], error: null })
-
-        const [salesRes, ...countRes] = await Promise.all([salesPromise, ...countPromises])
-
-        if (salesRes.error) throw salesRes.error
-        countRes.forEach((r) => { if (r.error) throw r.error })
-
+        const result = await loadSequenceRows(dateFrom, dateTo, channels)
         if (cancelled) return
-
-        const map = new Map<string, Draft>()
-        steps.forEach((s, i) => {
-          map.set(s.key, {
-            key: s.key, label: s.label, channel: s.channel,
-            disparos: countRes[i].count ?? 0,
-            vendas: 0, conversao: 0, receita: 0, kit1: 0, kit2: 0, kit3: 0,
-            group: GROUP_ORDER[s.category], order: i,
-          })
-        })
-
-        ;((salesRes.data ?? []) as any[]).forEach((r) => {
-          const cat = classifyUtm(r.utm_source)
-          if (!cat || !active.has(cat)) return
-
-          const channel = channelOf(cat)
-          const id      = identify(r.sequence_step, cat)
-          const key     = id ? id.key : `UNKNOWN_${channel}`
-
-          let row = map.get(key)
-          if (!row) {
-            row = {
-              key,
-              label: id ? id.label : `Sem identificação (${channel})`,
-              channel,
-              disparos: null, // RMKT e "sem identificação" não têm disparo nessa tabela
-              vendas: 0, conversao: null, receita: 0, kit1: 0, kit2: 0, kit3: 0,
-              group: id ? GROUP_ORDER[cat] : 4,
-              order: id ? id.order : channel === 'SMS' ? 0 : 1,
-            }
-            map.set(key, row)
-          }
-
-          row.vendas++
-          row.receita += parseDollar(r['($)'])
-          const kit = Number(r.kit)
-          if (kit === 1) row.kit1++
-          else if (kit === 2) row.kit2++
-          else if (kit === 3) row.kit3++
-        })
-
-        const drafts = Array.from(map.values()).sort((a, b) => a.group - b.group || a.order - b.order)
-
-        let top: Draft | null = null
-        drafts.forEach((d) => {
-          if (d.disparos !== null) d.conversao = d.disparos > 0 ? (d.vendas / d.disparos) * 100 : 0
-          if (d.receita > 0 && (!top || d.receita > top.receita)) top = d
-        })
-
-        setRows(drafts.map(({ group: _g, order: _o, ...row }) => row))
-        setTopKey(top ? (top as Draft).key : null)
+        setRows(result.rows)
+        setTopKey(result.topKey)
       } catch (e: any) {
         if (!cancelled) {
           setError(e.message ?? 'Erro ao buscar dados')

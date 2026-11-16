@@ -63,22 +63,27 @@ function BreakdownSub({
   );
 }
 
-/** Rodapé "SMS: X | Email: Y" dos cards sem RMKT (carrinhos abandonados e taxa de conversão) */
+/**
+ * Rodapé "SMS: X | Email: Y" dos cards que não usam o Breakdown completo
+ * (carrinhos abandonados e taxa de conversão). `prefix` vira "RMKT — SMS: X | Email: Y".
+ */
 function ChannelSub({
   sms,
   email,
   showSms = true,
   showEmail = true,
+  prefix = "",
 }: {
   sms: string;
   email: string;
   showSms?: boolean;
   showEmail?: boolean;
+  prefix?: string;
 }) {
   const line = [showSms ? `SMS: ${sms}` : null, showEmail ? `Email: ${email}` : null]
     .filter(Boolean)
     .join(" | ");
-  return line ? <div>{line}</div> : null;
+  return line ? <div>{prefix}{line}</div> : null;
 }
 
 /**
@@ -129,9 +134,12 @@ function DashboardPage() {
 
   const pct1 = (v: number) => formatPercent(v, 1);
 
-  // Taxa de conversão só existe para SMS/Email: remarketing não parte de carrinho abandonado
+  // Taxa de conversão: filtros com carrinho (Todos, SMS, Email) usam carrinhos abandonados como base;
+  // filtros com Remarketing usam os leads que receberam o remarketing.
   const taxaSms = active.has("sms");
   const taxaEmail = active.has("email");
+  const taxaRmktSms = active.has("rmktSms");
+  const taxaRmktEmail = active.has("rmktEmail");
 
   return (
     <AppLayout title="Dashboard">
@@ -168,17 +176,28 @@ function DashboardPage() {
             label="Taxa de Conversão"
             icon={Target}
             loading={loading}
-            value={taxaSms || taxaEmail ? pct1(m.taxaConversao.total) : "—"}
+            value={pct1(m.taxaConversao.total)}
             subInfo={
               taxaSms || taxaEmail ? (
-                <ChannelSub
-                  sms={pct1(m.taxaConversao.sms)}
-                  email={pct1(m.taxaConversao.email)}
-                  showSms={taxaSms}
-                  showEmail={taxaEmail}
-                />
+                <div className="space-y-0.5">
+                  <ChannelSub
+                    sms={pct1(m.taxaConversao.sms)}
+                    email={pct1(m.taxaConversao.email)}
+                    showSms={taxaSms}
+                    showEmail={taxaEmail}
+                  />
+                  {(taxaRmktSms || taxaRmktEmail) && m.rmktLeads.total > 0 && (
+                    <div>RMKT: {pct1(m.taxaConversao.rmkt)}</div>
+                  )}
+                </div>
               ) : (
-                "Remarketing não parte de carrinho abandonado"
+                <ChannelSub
+                  prefix="RMKT — "
+                  sms={pct1(m.taxaConversao.rmktSms)}
+                  email={pct1(m.taxaConversao.rmktEmail)}
+                  showSms={taxaRmktSms}
+                  showEmail={taxaRmktEmail}
+                />
               )
             }
           />

@@ -38,7 +38,7 @@ export function SequenceTable() {
           </thead>
           <tbody>
             {loading ? (
-              Array.from({ length: 7 }).map((_, i) => (
+              Array.from({ length: 6 }).map((_, i) => (
                 <tr key={i} className="border-b border-[#0f0f0f]">
                   {HEADERS.map((h) => (
                     <td key={h} className="px-4 py-3.5">

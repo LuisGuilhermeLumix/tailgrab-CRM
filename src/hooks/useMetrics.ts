@@ -32,11 +32,66 @@ export interface FrontRevenue {
   pctSobreNovas:     number // recuperado / novas * 100 (0 quando não há vendas novas)
 }
 
+/** Valor total + por canal (sem RMKT) */
+export interface ChannelSplit {
+  total: number
+  sms:   number
+  email: number
+}
+
+/**
+ * Chave do lead, a mesma nos dois canais (muitas linhas de SMS não têm e-mail):
+ * últimos 10 dígitos do telefone; sem telefone válido, o e-mail.
+ */
+function leadKey(row: { number?: string | null; email?: string | null }): string | null {
+  const digits = String(row.number ?? '').replace(/\D/g, '')
+  if (digits.length >= 10) return digits.slice(-10)
+  const email = String(row.email ?? '').trim().toLowerCase()
+  return email || null
+}
+
+const CART_EVENT_SMS   = 'abandoned_cart_01_SMS'
+const CART_EVENT_EMAIL = 'abandoned_cart_01_EMAIL'
+
+interface CartRow { Event: string; email: string | null; number: string | null }
+
+/**
+ * Linhas do 1º disparo (SMS e e-mail) no período, sem os envios marcados com ignorar_envio.
+ * Se a API devolver menos linhas que o total (limite de linhas do servidor), busca o restante em páginas.
+ */
+async function fetchCartRows(from: string, to: string): Promise<CartRow[]> {
+  const query = () =>
+    supabase
+      .from('tailgrab_nutra_eua_CRM')
+      .select('Event, email, number', { count: 'exact' })
+      .gte('created_at', from).lte('created_at', to)
+      .in('Event', [CART_EVENT_SMS, CART_EVENT_EMAIL])
+      .eq('ignorar_envio', false)
+      .order('id', { ascending: true })
+
+  const first = await query().limit(50000)
+  if (first.error) throw first.error
+
+  const rows  = (first.data ?? []) as CartRow[]
+  const total = first.count ?? rows.length
+  const page  = rows.length
+
+  while (page > 0 && rows.length < total) {
+    const next = await query().range(rows.length, rows.length + page - 1)
+    if (next.error) throw next.error
+    const chunk = (next.data ?? []) as CartRow[]
+    if (chunk.length === 0) break
+    rows.push(...chunk)
+  }
+
+  return rows
+}
+
 export interface DashboardMetrics {
-  carrinhosAbandonados: number // ignora RMKT
+  carrinhosAbandonados: ChannelSplit // leads únicos; ignora RMKT e o filtro de canal
   disparosFeitos:       Breakdown
   vendasRecuperadas:    Breakdown
-  taxaConversao:        Breakdown
+  taxaConversao:        ChannelSplit // vendas recuperadas / carrinhos abandonados (RMKT não tem base)
   ticketMedio:          Breakdown
   receitaRecuperada:    Breakdown
   comissaoLumix:        number // 13% da receita total (recuperada + RMKT)
@@ -52,10 +107,10 @@ const zeroFront = (): FrontRevenue => ({
 })
 
 const zero: DashboardMetrics = {
-  carrinhosAbandonados: 0,
+  carrinhosAbandonados: { total: 0, sms: 0, email: 0 },
   disparosFeitos:    zeroBreakdown(),
   vendasRecuperadas: zeroBreakdown(),
-  taxaConversao:     zeroBreakdown(),
+  taxaConversao:     { total: 0, sms: 0, email: 0 },
   ticketMedio:       zeroBreakdown(),
   receitaRecuperada: zeroBreakdown(),
   comissaoLumix: 0,
@@ -92,20 +147,8 @@ export function useMetrics() {
             .ilike('Event', pattern)
             .eq('ignorar_envio', false)
 
-        // Carrinhos abandonados — apenas primeiro disparo SMS (evita duplicidade). NÃO entra RMKT.
-        const cartPromise = supabase
-          .from('tailgrab_nutra_eua_CRM')
-          .select('id', { count: 'exact', head: true })
-          .gte('created_at', from).lte('created_at', to)
-          .eq('Event', 'abandoned_cart_01_SMS')
-          .eq('ignorar_envio', false)
-
-        const cartEmailPromise = supabase
-          .from('tailgrab_nutra_eua_CRM')
-          .select('id', { count: 'exact', head: true })
-          .gte('created_at', from).lte('created_at', to)
-          .eq('Event', 'abandoned_cart_01_EMAIL')
-          .eq('ignorar_envio', false)
+        // Carrinhos abandonados — leads únicos do 1º disparo (SMS e e-mail). NÃO entra RMKT.
+        const cartPromise = fetchCartRows(from, to)
 
         // Disparos tradicionais (abandoned_cart_XX_SMS / _EMAIL)
         const smsDisparosPromise   = countEvent('%abandoned_cart%SMS%')
@@ -133,11 +176,11 @@ export function useMetrics() {
           .limit(50000)
 
         const [
-          cartRes, cartEmailRes,
+          cartRows,
           smsDisRes, emailDisRes, rmktSmsDisRes, rmktEmailDisRes,
           salesRes, frontRes,
         ] = await Promise.all([
-          cartPromise, cartEmailPromise,
+          cartPromise,
           smsDisparosPromise, emailDisparosPromise, rmktSmsDisparosPromise, rmktEmailDisparosPromise,
           salesPromise, frontPromise,
         ])
@@ -147,9 +190,24 @@ export function useMetrics() {
 
         if (cancelled) return
 
-        const carrinhosAbandonados = (cartRes as any).count ?? 0
-        const cartSms   = carrinhosAbandonados
-        const cartEmail = (cartEmailRes as any).count ?? 0
+        // Um lead que recebeu SMS e e-mail conta 1 no total, 1 em SMS e 1 em Email
+        // (por isso sms + email pode ser maior que o total).
+        const cartSmsLeads   = new Set<string>()
+        const cartEmailLeads = new Set<string>()
+        const cartAllLeads   = new Set<string>()
+        cartRows.forEach((r) => {
+          const key = leadKey(r)
+          if (!key) return
+          if (r.Event === CART_EVENT_SMS) cartSmsLeads.add(key)
+          else if (r.Event === CART_EVENT_EMAIL) cartEmailLeads.add(key)
+          else return
+          cartAllLeads.add(key)
+        })
+        const carrinhosAbandonados: ChannelSplit = {
+          total: cartAllLeads.size,
+          sms:   cartSmsLeads.size,
+          email: cartEmailLeads.size,
+        }
 
         // Breakdowns brutos (sempre calculados)
         const disparosRaw: Record<SaleCategory, number> = {
@@ -226,14 +284,19 @@ export function useMetrics() {
             rmktSms:   ticket(vendas.rmktSms,   receita.rmktSms),
             rmktEmail: ticket(vendas.rmktEmail, receita.rmktEmail),
           },
-          // Base da taxa: carrinhos abandonados do canal (RMKT reaborda os mesmos leads)
-          // Total = média ponderada dos canais ativos: vendas totais / (carrinhos SMS + carrinhos e-mail)
+          // Taxa = vendas recuperadas / carrinhos abandonados (leads únicos).
+          // Total usa a base do filtro: só SMS → carrinhos SMS; só Email → carrinhos Email; os dois → total.
+          // RMKT não parte de carrinho abandonado, então não tem taxa (filtro só RMKT → base 0).
           taxaConversao: {
-            total:     taxa(totalVendas, (active.has('sms') || active.has('rmktSms') ? cartSms : 0) + (active.has('email') || active.has('rmktEmail') ? cartEmail : 0)),
-            sms:       taxa(vendas.sms,       cartSms),
-            email:     taxa(vendas.email,     cartEmail),
-            rmktSms:   taxa(vendas.rmktSms,   cartSms),
-            rmktEmail: taxa(vendas.rmktEmail, cartEmail),
+            total: taxa(
+              totalVendas,
+              active.has('sms') && active.has('email') ? carrinhosAbandonados.total
+                : active.has('sms')   ? carrinhosAbandonados.sms
+                : active.has('email') ? carrinhosAbandonados.email
+                : 0,
+            ),
+            sms:   taxa(vendas.sms,   carrinhosAbandonados.sms),
+            email: taxa(vendas.email, carrinhosAbandonados.email),
           },
           comissaoLumix: comissao,
           front,

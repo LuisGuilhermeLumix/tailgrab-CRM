@@ -52,8 +52,9 @@ const step = (channel: SequenceChannel, n: number): CartStep => {
 /** Sequência de carrinho abandonado: sempre aparece, mesmo sem venda */
 const CART_STEPS: CartStep[] = [
   step('SMS', 1), step('SMS', 2), step('SMS', 3),
-  step('Email', 1), step('Email', 2), step('Email', 3), step('Email', 4),
+  step('Email', 1), step('Email', 2), step('Email', 3),
 ]
+const CART_STEP_KEYS = new Set(CART_STEPS.map((s) => s.key))
 
 // Ordem dos grupos na tabela: sequência SMS, sequência Email, RMKT SMS, RMKT Email, sem identificação
 const GROUP_ORDER: Record<SaleCategory, number> = { sms: 0, email: 1, rmktSms: 2, rmktEmail: 3 }
@@ -76,8 +77,11 @@ function identify(sequenceStep: unknown, cat: SaleCategory): { key: string; labe
   if (stepCat !== cat) return null
   const num     = m[3].padStart(2, '0')
   const channel = channelOf(cat)
+  const key     = `${m[1]}_${m[2]}_${num}`
+  // Mensagem de carrinho fora da sequência fixa (ex.: EMAIL_AC_04) também vai para "Sem identificação"
+  if (m[2] === 'AC' && !CART_STEP_KEYS.has(key)) return null
   return {
-    key:   `${m[1]}_${m[2]}_${num}`,
+    key,
     label: m[2] === 'RMKT' ? `RMKT ${channel} ${num}` : `${channel} ${num}`,
     order: parseInt(m[3], 10),
   }

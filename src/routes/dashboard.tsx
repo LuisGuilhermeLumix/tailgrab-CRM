@@ -63,6 +63,24 @@ function BreakdownSub({
   );
 }
 
+/** Rodapé "SMS: X | Email: Y" dos cards sem RMKT (carrinhos abandonados e taxa de conversão) */
+function ChannelSub({
+  sms,
+  email,
+  showSms = true,
+  showEmail = true,
+}: {
+  sms: string;
+  email: string;
+  showSms?: boolean;
+  showEmail?: boolean;
+}) {
+  const line = [showSms ? `SMS: ${sms}` : null, showEmail ? `Email: ${email}` : null]
+    .filter(Boolean)
+    .join(" | ");
+  return line ? <div>{line}</div> : null;
+}
+
 /**
  * Rodapé do card "Faturamento do Front":
  *   Recorrência: $X (n) | Novas: $Y (n)
@@ -111,6 +129,10 @@ function DashboardPage() {
 
   const pct1 = (v: number) => formatPercent(v, 1);
 
+  // Taxa de conversão só existe para SMS/Email: remarketing não parte de carrinho abandonado
+  const taxaSms = active.has("sms");
+  const taxaEmail = active.has("email");
+
   return (
     <AppLayout title="Dashboard">
       <div className="space-y-6">
@@ -119,8 +141,13 @@ function DashboardPage() {
             label="Carrinhos Abandonados"
             icon={ShoppingCart}
             loading={loading}
-            value={formatNumber(m.carrinhosAbandonados)}
-            subInfo="Leads únicos no período"
+            value={formatNumber(m.carrinhosAbandonados.total)}
+            subInfo={
+              <ChannelSub
+                sms={formatNumber(m.carrinhosAbandonados.sms)}
+                email={formatNumber(m.carrinhosAbandonados.email)}
+              />
+            }
           />
           <MetricCard
             label="Disparos Feitos"
@@ -141,8 +168,19 @@ function DashboardPage() {
             label="Taxa de Conversão"
             icon={Target}
             loading={loading}
-            value={formatPercent(m.taxaConversao.total, 1)}
-            subInfo={<BreakdownSub b={m.taxaConversao} active={active} fmt={pct1} />}
+            value={taxaSms || taxaEmail ? pct1(m.taxaConversao.total) : "—"}
+            subInfo={
+              taxaSms || taxaEmail ? (
+                <ChannelSub
+                  sms={pct1(m.taxaConversao.sms)}
+                  email={pct1(m.taxaConversao.email)}
+                  showSms={taxaSms}
+                  showEmail={taxaEmail}
+                />
+              ) : (
+                "Remarketing não parte de carrinho abandonado"
+              )
+            }
           />
           <MetricCard
             label="Ticket Médio"

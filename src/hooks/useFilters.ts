@@ -1,7 +1,7 @@
 import { create } from 'zustand'
 import { todayStr, daysAgoStr, firstOfMonthStr } from '@/lib/dates'
 
-export type ChannelOption = 'SMS' | 'Email' | 'Remarketing'
+export type ChannelOption = 'SMS' | 'Email'
 export type RangeKey = 'hoje' | 'ontem' | '7d' | 'mes' | 'custom'
 
 /** Chaves lógicas de utm_source usadas nas queries */
@@ -22,7 +22,7 @@ interface FiltersState {
   applyCustom:   (from: string, to: string) => void
 }
 
-const CHANNEL_ORDER: ChannelOption[] = ['SMS', 'Email', 'Remarketing']
+const CHANNEL_ORDER: ChannelOption[] = ['SMS', 'Email']
 
 export const useFilters = create<FiltersState>((set) => ({
   dateFrom:    firstOfMonthStr(),
@@ -35,7 +35,7 @@ export const useFilters = create<FiltersState>((set) => ({
       const next = s.channels.includes(opt)
         ? s.channels.filter((c) => c !== opt)
         : [...s.channels, opt]
-      // mantém ordem estável (SMS, Email, Remarketing)
+      // mantém ordem estável (SMS, Email)
       next.sort((a, b) => CHANNEL_ORDER.indexOf(a) - CHANNEL_ORDER.indexOf(b))
       return { channels: next }
     }),
@@ -70,34 +70,27 @@ export const useFilters = create<FiltersState>((set) => ({
 
 /**
  * Converte a seleção multi-select em quais utm_source devem ser incluídos.
+ * O canal vale para o carrinho e para o remarketing daquele canal.
  *
- * | Seleção                     | Inclui                                   |
- * |-----------------------------|------------------------------------------|
- * | [] (Todos)                  | SMS + EMAIL_AC_* + SMS_RMKT + EMAIL_RMKT |
- * | [SMS]                       | só SMS                                   |
- * | [Email]                     | só EMAIL_AC_*                            |
- * | [Remarketing]               | SMS_RMKT + EMAIL_RMKT                    |
- * | [SMS, Email]                | SMS + EMAIL_AC_*                         |
- * | [SMS, Remarketing]          | só SMS_RMKT                              |
- * | [Email, Remarketing]        | só EMAIL_RMKT                            |
- * | [SMS, Email, Remarketing]   | SMS_RMKT + EMAIL_RMKT                    |
+ * | Seleção          | Inclui                                   |
+ * |------------------|------------------------------------------|
+ * | [] (Todos)       | SMS + EMAIL_AC_* + SMS_RMKT + EMAIL_RMKT |
+ * | [SMS]            | SMS + SMS_RMKT                           |
+ * | [Email]          | EMAIL_AC_* + EMAIL_RMKT                  |
+ * | [SMS, Email]     | tudo (igual a Todos)                     |
+ *
+ * Seleção sem nenhum canal válido (ex.: valor antigo "Remarketing") cai em Todos.
  */
 export function getUtmFilter(channels: ChannelOption[]): UtmKey[] {
-  if (channels.length === 0) return ['SMS', 'EMAIL_AC', 'SMS_RMKT', 'EMAIL_RMKT']
-
-  const rmkt  = channels.includes('Remarketing')
   const sms   = channels.includes('SMS')
   const email = channels.includes('Email')
-
-  if (rmkt) {
-    if (sms && !email) return ['SMS_RMKT']
-    if (email && !sms) return ['EMAIL_RMKT']
-    return ['SMS_RMKT', 'EMAIL_RMKT'] // só RMKT, ou SMS+Email+RMKT
-  }
+  const all   = !sms && !email
 
   const keys: UtmKey[] = []
-  if (sms)   keys.push('SMS')
-  if (email) keys.push('EMAIL_AC')
+  if (all || sms)   keys.push('SMS')
+  if (all || email) keys.push('EMAIL_AC')
+  if (all || sms)   keys.push('SMS_RMKT')
+  if (all || email) keys.push('EMAIL_RMKT')
   return keys
 }
 

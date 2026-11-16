@@ -36,21 +36,21 @@ export interface FrontRevenue {
   pctSobreNovas:     number // recuperado / novas * 100 (0 quando não há vendas novas)
 }
 
-/** Leads únicos: total + por canal. Quem aparece nos dois canais conta 1 no total e 1 em cada canal */
+/** Valor total + por canal, já respeitando o filtro de canal (canal fora do filtro fica 0) */
 export interface ChannelSplit {
   total: number
   sms:   number
   email: number
 }
 
-/** Taxas de conversão do card (em %) */
-export interface ConversionRates {
-  total:     number // número grande, já na base do filtro de canal
-  sms:       number // vendas SMS / carrinhos SMS
-  email:     number // vendas Email / carrinhos Email
-  rmkt:      number // vendas RMKT / leads que receberam remarketing
-  rmktSms:   number // vendas RMKT SMS / leads que receberam remarketing por SMS
-  rmktEmail: number // vendas RMKT Email / leads que receberam remarketing por e-mail
+/** Métricas do card "Remarketing" (disparos rmkt_NN_CANAL e vendas SMS_RMKT / EMAIL_RMKT) */
+export interface RemarketingMetrics {
+  disparos:    ChannelSplit
+  vendas:      ChannelSplit
+  conversao:   ChannelSplit // vendas de remarketing / leads únicos que receberam remarketing (%)
+  ticketMedio: ChannelSplit // receita de remarketing / vendas de remarketing
+  receita:     ChannelSplit
+  leads:       ChannelSplit // leads únicos que receberam remarketing (quem recebeu nos dois canais conta 1 no total)
 }
 
 const CART_EVENT_SMS   = 'abandoned_cart_01_SMS'
@@ -73,17 +73,18 @@ function countLeads(rows: EventRow[], channelOf: (event: string) => 'sms' | 'ema
 
 export interface DashboardMetrics {
   carrinhosAbandonados: ChannelSplit // leads únicos do 1º disparo; ignora RMKT e o filtro de canal
-  rmktLeads:            ChannelSplit // leads únicos que receberam remarketing; ignora o filtro de canal
-  disparosFeitos:       Breakdown
-  vendasRecuperadas:    Breakdown
-  taxaConversao:        ConversionRates
-  ticketMedio:          Breakdown
-  receitaRecuperada:    Breakdown
+  disparosFeitos:       ChannelSplit // só disparos de carrinho
+  vendasRecuperadas:    Breakdown    // total = carrinho + remarketing
+  taxaConversao:        ChannelSplit // vendas de carrinho / carrinhos abandonados (%)
+  ticketMedio:          ChannelSplit // só vendas de carrinho
+  receitaRecuperada:    Breakdown    // total = carrinho + remarketing
   comissaoLumix:        number // 13% da receita total (recuperada + RMKT)
   front:                FrontRevenue
+  remarketing:          RemarketingMetrics
 }
 
 const zeroBreakdown = (): Breakdown => ({ total: 0, sms: 0, email: 0, rmktSms: 0, rmktEmail: 0 })
+const zeroSplit = (): ChannelSplit => ({ total: 0, sms: 0, email: 0 })
 
 const zeroFront = (): FrontRevenue => ({
   total: 0, recorrencia: 0, novas: 0, semClass: 0,
@@ -92,15 +93,18 @@ const zeroFront = (): FrontRevenue => ({
 })
 
 const zero: DashboardMetrics = {
-  carrinhosAbandonados: { total: 0, sms: 0, email: 0 },
-  rmktLeads:            { total: 0, sms: 0, email: 0 },
-  disparosFeitos:    zeroBreakdown(),
+  carrinhosAbandonados: zeroSplit(),
+  disparosFeitos:    zeroSplit(),
   vendasRecuperadas: zeroBreakdown(),
-  taxaConversao:     { total: 0, sms: 0, email: 0, rmkt: 0, rmktSms: 0, rmktEmail: 0 },
-  ticketMedio:       zeroBreakdown(),
+  taxaConversao:     zeroSplit(),
+  ticketMedio:       zeroSplit(),
   receitaRecuperada: zeroBreakdown(),
   comissaoLumix: 0,
   front: zeroFront(),
+  remarketing: {
+    disparos: zeroSplit(), vendas: zeroSplit(), conversao: zeroSplit(),
+    ticketMedio: zeroSplit(), receita: zeroSplit(), leads: zeroSplit(),
+  },
 }
 
 const CATEGORIES: SaleCategory[] = ['sms', 'email', 'rmktSms', 'rmktEmail']
@@ -206,7 +210,7 @@ export async function loadMetrics(
   const vendas   = pick(vendasRaw)
   const receita  = pick(receitaRaw)
 
-  const totalDisparos = sum(disparos)
+  // Vendas Recuperadas e Valor Recuperado somam carrinho + remarketing; os demais cards são só carrinho
   const totalVendas   = sum(vendas)
   const totalReceita  = sum(receita)
 
@@ -239,48 +243,56 @@ export async function loadMetrics(
   front.pctSobreTotal = front.total > 0 ? (totalReceita / front.total) * 100 : 0
   front.pctSobreNovas = front.novas > 0 ? (totalReceita / front.novas) * 100 : 0
 
-  // Taxa de conversão.
-  // Filtro com carrinho (Todos, SMS, Email, SMS + Email): vendas de carrinho (SMS + Email) / carrinhos
-  // abandonados, na base do filtro (só SMS → carrinhos SMS; só Email → carrinhos Email; os dois → total).
-  // Vendas de remarketing NÃO entram nesse número: no filtro Todos elas aparecem só no rodapé (RMKT: X%).
-  // Filtro com Remarketing: vendas de remarketing / leads que receberam o remarketing do canal.
-  const cartAtivo  = active.has('sms') || active.has('email')
-  const vendasCart = vendas.sms + vendas.email
-  const vendasRmkt = vendas.rmktSms + vendas.rmktEmail
-  const baseCart =
-    active.has('sms') && active.has('email') ? carrinhosAbandonados.total
-      : active.has('sms')   ? carrinhosAbandonados.sms
-      : active.has('email') ? carrinhosAbandonados.email
-      : 0
-  const baseRmkt =
-    active.has('rmktSms') && active.has('rmktEmail') ? rmktLeads.total
-      : active.has('rmktSms')   ? rmktLeads.sms
-      : active.has('rmktEmail') ? rmktLeads.email
-      : 0
+  // Carrinho e remarketing têm bases diferentes de leads únicos. Com os dois canais no filtro a base é o
+  // total (quem recebeu SMS e e-mail conta 1); com um canal só, a base é a daquele canal.
+  const smsAtivo   = active.has('sms')
+  const emailAtivo = active.has('email')
+  const baseDoFiltro = (leads: ChannelSplit) =>
+    smsAtivo && emailAtivo ? leads.total : smsAtivo ? leads.sms : emailAtivo ? leads.email : 0
+
+  const vendasCart  = vendas.sms + vendas.email
+  const receitaCart = receita.sms + receita.email
+  const vendasRmkt  = vendas.rmktSms + vendas.rmktEmail
+  const receitaRmkt = receita.rmktSms + receita.rmktEmail
 
   return {
     carrinhosAbandonados,
-    rmktLeads,
-    disparosFeitos:    { total: totalDisparos, ...disparos },
-    vendasRecuperadas: { total: totalVendas,   ...vendas },
-    receitaRecuperada: { total: totalReceita,  ...receita },
+    disparosFeitos:    { total: disparos.sms + disparos.email, sms: disparos.sms, email: disparos.email },
+    vendasRecuperadas: { total: totalVendas,  ...vendas },
+    receitaRecuperada: { total: totalReceita, ...receita },
+    // Ticket médio e taxa de conversão: só vendas de carrinho (remarketing tem card próprio)
     ticketMedio: {
-      total:     ticket(totalVendas,      totalReceita),
-      sms:       ticket(vendas.sms,       receita.sms),
-      email:     ticket(vendas.email,     receita.email),
-      rmktSms:   ticket(vendas.rmktSms,   receita.rmktSms),
-      rmktEmail: ticket(vendas.rmktEmail, receita.rmktEmail),
+      total: ticket(vendasCart,   receitaCart),
+      sms:   ticket(vendas.sms,   receita.sms),
+      email: ticket(vendas.email, receita.email),
     },
     taxaConversao: {
-      total:     cartAtivo ? taxa(vendasCart, baseCart) : taxa(vendasRmkt, baseRmkt),
-      sms:       taxa(vendas.sms,       carrinhosAbandonados.sms),
-      email:     taxa(vendas.email,     carrinhosAbandonados.email),
-      rmkt:      taxa(vendasRmkt,       baseRmkt),
-      rmktSms:   taxa(vendas.rmktSms,   rmktLeads.sms),
-      rmktEmail: taxa(vendas.rmktEmail, rmktLeads.email),
+      total: taxa(vendasCart,   baseDoFiltro(carrinhosAbandonados)),
+      sms:   taxa(vendas.sms,   carrinhosAbandonados.sms),
+      email: taxa(vendas.email, carrinhosAbandonados.email),
     },
     comissaoLumix: comissao,
     front,
+    remarketing: {
+      disparos: { total: disparos.rmktSms + disparos.rmktEmail, sms: disparos.rmktSms, email: disparos.rmktEmail },
+      vendas:   { total: vendasRmkt,  sms: vendas.rmktSms,  email: vendas.rmktEmail },
+      receita:  { total: receitaRmkt, sms: receita.rmktSms, email: receita.rmktEmail },
+      conversao: {
+        total: taxa(vendasRmkt,       baseDoFiltro(rmktLeads)),
+        sms:   taxa(vendas.rmktSms,   rmktLeads.sms),
+        email: taxa(vendas.rmktEmail, rmktLeads.email),
+      },
+      ticketMedio: {
+        total: ticket(vendasRmkt,       receitaRmkt),
+        sms:   ticket(vendas.rmktSms,   receita.rmktSms),
+        email: ticket(vendas.rmktEmail, receita.rmktEmail),
+      },
+      leads: {
+        total: baseDoFiltro(rmktLeads),
+        sms:   smsAtivo   ? rmktLeads.sms   : 0,
+        email: emailAtivo ? rmktLeads.email : 0,
+      },
+    },
   }
 }
 

@@ -14,7 +14,7 @@ const QUICK_RANGES = [
   { key: 'mes',   label: 'Este mês'   },
 ] as const;
 
-const CHANNEL_OPTIONS: ChannelOption[] = ['SMS', 'Email', 'Remarketing'];
+const CHANNEL_OPTIONS: ChannelOption[] = ['SMS', 'Email'];
 
 function channelLabel(channels: ChannelOption[]): string {
   if (channels.length === 0) return 'Todos';

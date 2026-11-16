@@ -15,13 +15,19 @@ function parseDollar(val: any): number {
 
 export type SequenceChannel = 'SMS' | 'Email'
 
+/**
+ * cart    = mensagem da sequência de carrinho abandonado (sempre visível)
+ * rmkt    = mensagem de remarketing automático (fica no grupo recolhível "Remarketing")
+ * unknown = vendas sem mensagem identificada ("Sem identificação")
+ */
+export type SequenceKind = 'cart' | 'rmkt' | 'unknown'
+
 export interface SequenceRow {
   key:       string
   label:     string
   channel:   SequenceChannel
-  /** true nas mensagens de remarketing automático (RMKT SMS 01...) */
-  rmkt:      boolean
-  /** null = venda sem mensagem identificada ("Sem identificação"), não tem disparo para comparar */
+  kind:      SequenceKind
+  /** null = venda sem mensagem identificada, não tem disparo para comparar */
   disparos:  number | null
   vendas:    number
   /** vendas ÷ disparos × 100; null quando não há disparo para comparar */
@@ -59,6 +65,15 @@ const CART_STEPS: CartStep[] = [
 ]
 const CART_STEP_KEYS = new Set(CART_STEPS.map((s) => s.key))
 
+/** Mensagens de remarketing que sempre aparecem no grupo, mesmo zeradas: 1 SMS e 3 e-mails */
+const RMKT_FIXED: { code: 'SMS' | 'EMAIL'; num: string }[] = [
+  { code: 'SMS',   num: '01' },
+  { code: 'EMAIL', num: '01' },
+  { code: 'EMAIL', num: '02' },
+  { code: 'EMAIL', num: '03' },
+]
+const RMKT_SMS_UNICO = 'SMS_RMKT_01'
+
 // Ordem dos grupos na tabela: sequência SMS, sequência Email, RMKT SMS, RMKT Email, sem identificação
 const GROUP_ORDER: Record<SaleCategory, number> = { sms: 0, email: 1, rmktSms: 2, rmktEmail: 3 }
 
@@ -67,15 +82,17 @@ type Draft = SequenceRow & { group: number; order: number }
 const channelOf = (cat: SaleCategory): SequenceChannel =>
   cat === 'sms' || cat === 'rmktSms' ? 'SMS' : 'Email'
 
+const rmktCategory = (code: 'SMS' | 'EMAIL'): SaleCategory => (code === 'SMS' ? 'rmktSms' : 'rmktEmail')
+
 /** Linha de uma mensagem de remarketing (SMS_RMKT_01 ↔ Event rmkt_01_SMS), começando zerada */
 function rmktDraft(code: 'SMS' | 'EMAIL', num: string): Draft {
-  const cat: SaleCategory = code === 'SMS' ? 'rmktSms' : 'rmktEmail'
+  const cat     = rmktCategory(code)
   const channel = channelOf(cat)
   return {
     key: `${code}_RMKT_${num}`,
     label: `RMKT ${channel} ${num}`,
     channel,
-    rmkt: true,
+    kind: 'rmkt',
     disparos: 0,
     vendas: 0, conversao: 0, receita: 0, kit1: 0, kit2: 0, kit3: 0,
     group: GROUP_ORDER[cat],
@@ -87,14 +104,16 @@ function rmktDraft(code: 'SMS' | 'EMAIL', num: string): Draft {
  * Identifica a mensagem a partir do sequence_step. Só vale quando bate com o canal da venda
  * (utm_source); senão a venda cai em "Sem identificação" do próprio canal — assim a soma de
  * vendas é sempre igual à do card "Vendas Recuperadas".
+ * Remarketing sem número (SMS_RMKT) conta como a mensagem 01.
  */
 function identify(sequenceStep: unknown, cat: SaleCategory): { key: string; code: 'SMS' | 'EMAIL'; num: string } | null {
-  const m = String(sequenceStep ?? '').trim().toUpperCase().match(/^(SMS|EMAIL)_(AC|RMKT)_(\d+)/)
+  const m = String(sequenceStep ?? '').trim().toUpperCase().match(/^(SMS|EMAIL)_(AC|RMKT)(?:_(\d+))?/)
   if (!m) return null
+  if (m[2] === 'AC' && !m[3]) return null
   const stepCat: SaleCategory =
     m[2] === 'AC' ? (m[1] === 'SMS' ? 'sms' : 'email') : (m[1] === 'SMS' ? 'rmktSms' : 'rmktEmail')
   if (stepCat !== cat) return null
-  const num = m[3].padStart(2, '0')
+  const num = (m[3] ?? '1').padStart(2, '0')
   const key = `${m[1]}_${m[2]}_${num}`
   // Mensagem de carrinho fora da sequência fixa (ex.: EMAIL_AC_04) também vai para "Sem identificação"
   if (m[2] === 'AC' && !CART_STEP_KEYS.has(key)) return null
@@ -106,7 +125,7 @@ export async function loadSequenceRows(
   dateFrom: string,
   dateTo: string,
   channels: ChannelOption[],
-): Promise<{ rows: SequenceRow[]; topKey: string | null }> {
+): Promise<SequenceRow[]> {
   const from   = startOfDayUTC(dateFrom)
   const to     = endOfDayUTC(dateTo)
   const active = getActiveCategories(channels)
@@ -124,8 +143,7 @@ export async function loadSequenceRows(
   )
 
   // Disparos de remarketing: traz os Events rmkt_NN_CANAL do período e conta por mensagem
-  const rmktAtivo = active.has('rmktSms') || active.has('rmktEmail')
-  const rmktPromise = rmktAtivo ? fetchEventRows(from, to, { like: RMKT_EVENTS_LIKE }) : Promise.resolve([])
+  const rmktPromise = fetchEventRows(from, to, { like: RMKT_EVENTS_LIKE })
 
   const salesPromise = keys.length
     ? supabase
@@ -145,21 +163,22 @@ export async function loadSequenceRows(
   const map = new Map<string, Draft>()
   steps.forEach((s, i) => {
     map.set(s.key, {
-      key: s.key, label: s.label, channel: s.channel, rmkt: false,
+      key: s.key, label: s.label, channel: s.channel, kind: 'cart',
       disparos: countRes[i].count ?? 0,
       vendas: 0, conversao: 0, receita: 0, kit1: 0, kit2: 0, kit3: 0,
       group: GROUP_ORDER[s.category], order: i,
     })
   })
 
-  // RMKT SMS 01 é linha fixa (mesmo com 0 disparos e 0 vendas); as demais só entram com disparo ou venda
-  if (active.has('rmktSms')) {
-    const fixed = rmktDraft('SMS', '01')
+  // Linhas fixas de remarketing (mesmo zeradas); as demais só entram com disparo ou venda
+  RMKT_FIXED.forEach(({ code, num }) => {
+    if (!active.has(rmktCategory(code))) return
+    const fixed = rmktDraft(code, num)
     map.set(fixed.key, fixed)
-  }
+  })
   rmktRows.forEach((r) => {
     const parsed = parseRmktEvent(r.Event)
-    if (!parsed || !active.has(parsed.channel === 'SMS' ? 'rmktSms' : 'rmktEmail')) return
+    if (!parsed || !active.has(rmktCategory(parsed.channel))) return
     const draft = rmktDraft(parsed.channel, parsed.num)
     const row   = map.get(draft.key) ?? draft
     row.disparos = (row.disparos ?? 0) + 1
@@ -183,7 +202,7 @@ export async function loadSequenceRows(
             key,
             label: `Sem identificação (${channel})`,
             channel,
-            rmkt: false,
+            kind: 'unknown',
             disparos: null,
             vendas: 0, conversao: null, receita: 0, kit1: 0, kit2: 0, kit3: 0,
             group: 4,
@@ -202,24 +221,42 @@ export async function loadSequenceRows(
 
   const drafts = Array.from(map.values()).sort((a, b) => a.group - b.group || a.order - b.order)
 
-  let topKey: string | null = null
-  let topReceita = 0
+  // O remarketing por SMS é um disparo só: sem número enquanto não existir outro (rmkt_02_SMS...)
+  const rmktSms = drafts.filter((d) => d.kind === 'rmkt' && d.channel === 'SMS')
+  if (rmktSms.length === 1 && rmktSms[0].key === RMKT_SMS_UNICO) rmktSms[0].label = 'RMKT SMS'
+
   drafts.forEach((d) => {
     if (d.disparos !== null) d.conversao = d.disparos > 0 ? (d.vendas / d.disparos) * 100 : 0
-    if (d.receita > topReceita) {
-      topReceita = d.receita
-      topKey = d.key
-    }
   })
 
-  return { rows: drafts.map(({ group: _g, order: _o, ...row }) => row), topKey }
+  return drafts.map(({ group: _g, order: _o, ...row }) => row)
+}
+
+/** Totais de um conjunto de linhas (cabeçalho do grupo "Remarketing"): conversão = vendas ÷ disparos */
+export function summarizeRows(rows: SequenceRow[]): { disparos: number; vendas: number; conversao: number; receita: number } {
+  const disparos = rows.reduce((acc, r) => acc + (r.disparos ?? 0), 0)
+  const vendas   = rows.reduce((acc, r) => acc + r.vendas, 0)
+  const receita  = rows.reduce((acc, r) => acc + r.receita, 0)
+  return { disparos, vendas, receita, conversao: disparos > 0 ? (vendas / disparos) * 100 : 0 }
+}
+
+/** Linha de maior receita entre as informadas (as visíveis na tabela); null se nenhuma tem receita */
+export function topRevenueKey(rows: SequenceRow[]): string | null {
+  let key: string | null = null
+  let max = 0
+  rows.forEach((r) => {
+    if (r.receita > max) {
+      max = r.receita
+      key = r.key
+    }
+  })
+  return key
 }
 
 export function useSequenceMetrics() {
   const { dateFrom, dateTo, channels } = useFilters()
   const chKey = channelsKey(channels)
   const [rows, setRows]       = useState<SequenceRow[]>([])
-  const [topKey, setTopKey]   = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError]     = useState<string | null>(null)
 
@@ -231,14 +268,11 @@ export function useSequenceMetrics() {
       setError(null)
       try {
         const result = await loadSequenceRows(dateFrom, dateTo, channels)
-        if (cancelled) return
-        setRows(result.rows)
-        setTopKey(result.topKey)
+        if (!cancelled) setRows(result)
       } catch (e: any) {
         if (!cancelled) {
           setError(e.message ?? 'Erro ao buscar dados')
           setRows([])
-          setTopKey(null)
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -250,5 +284,5 @@ export function useSequenceMetrics() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dateFrom, dateTo, chKey])
 
-  return { rows, topKey, loading, error }
+  return { rows, loading, error }
 }

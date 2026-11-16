@@ -2,11 +2,12 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Send, TrendingUp, Target, Receipt, DollarSign, Wallet, ShoppingCart, BadgeDollarSign } from "lucide-react";
 import { AppLayout } from "@/components/AppLayout";
 import { MetricCard } from "@/components/MetricCard";
+import { RemarketingCard } from "@/components/RemarketingCard";
 import { SequenceTable } from "@/components/SequenceTable";
 import { RecoveryChart } from "@/components/RecoveryChart";
 import { LeadsTable } from "@/components/LeadsTable";
 import { useMetrics, type Breakdown, type FrontRevenue } from "@/hooks/useMetrics";
-import { useFilters, getActiveCategories, type SaleCategory } from "@/hooks/useFilters";
+import { useFilters, getActiveCategories } from "@/hooks/useFilters";
 import { formatCurrency, formatCurrencyShort, formatNumber, formatPercent } from "@/lib/format";
 
 export const Route = createFileRoute("/dashboard")({
@@ -19,71 +20,53 @@ export const Route = createFileRoute("/dashboard")({
   component: DashboardPage,
 });
 
-/**
- * Sub-linhas de breakdown de um card:
- *   SMS: X | Email: Y
- *   RMKT — SMS: X | Email: Y
- * Uma linha é ocultada quando todos os seus valores são 0 ou quando é irrelevante pro filtro.
- */
-function BreakdownSub({
-  b,
-  active,
-  fmt,
-}: {
-  b: Breakdown;
-  active: Set<SaleCategory>;
-  fmt: (v: number) => string;
-}) {
-  const rel1 = active.has("sms") || active.has("email");
-  const rel2 = active.has("rmktSms") || active.has("rmktEmail");
-  const has1 = b.sms > 0 || b.email > 0;
-  const has2 = b.rmktSms > 0 || b.rmktEmail > 0;
-
-  // Se nenhuma linha tem valores, mostra as relevantes (zeradas) pra não deixar o card vazio
-  const show1 = rel1 && (has1 || !has2);
-  const show2 = rel2 && (has2 || !has1);
-
-  const line1 = [
-    active.has("sms")   ? `SMS: ${fmt(b.sms)}`     : null,
-    active.has("email") ? `Email: ${fmt(b.email)}` : null,
-  ].filter(Boolean).join(" | ");
-
-  const line2 = [
-    active.has("rmktSms")   ? `SMS: ${fmt(b.rmktSms)}`     : null,
-    active.has("rmktEmail") ? `Email: ${fmt(b.rmktEmail)}` : null,
-  ].filter(Boolean).join(" | ");
-
-  if (!show1 && !show2) return null;
-
-  return (
-    <div className="space-y-0.5">
-      {show1 && <div>{line1}</div>}
-      {show2 && <div>RMKT — {line2}</div>}
-    </div>
-  );
-}
-
-/**
- * Rodapé "SMS: X | Email: Y" dos cards que não usam o Breakdown completo
- * (carrinhos abandonados e taxa de conversão). `prefix` vira "RMKT — SMS: X | Email: Y".
- */
+/** Rodapé "SMS: X | Email: Y" dos cards de carrinho; mostra só os canais do filtro */
 function ChannelSub({
   sms,
   email,
   showSms = true,
   showEmail = true,
-  prefix = "",
 }: {
   sms: string;
   email: string;
   showSms?: boolean;
   showEmail?: boolean;
-  prefix?: string;
 }) {
   const line = [showSms ? `SMS: ${sms}` : null, showEmail ? `Email: ${email}` : null]
     .filter(Boolean)
     .join(" | ");
-  return line ? <div>{prefix}{line}</div> : null;
+  return line ? <div>{line}</div> : null;
+}
+
+/**
+ * Rodapé dos cards que somam carrinho + remarketing (Vendas Recuperadas e Valor Recuperado):
+ *   SMS: X | Email: Y              ← só carrinho
+ *   RMKT SMS: X | RMKT Email: Y    ← remarketing, sempre visível (mesmo zerado)
+ */
+function RecoveredSub({
+  b,
+  fmt,
+  showSms,
+  showEmail,
+}: {
+  b: Breakdown;
+  fmt: (v: number) => string;
+  showSms: boolean;
+  showEmail: boolean;
+}) {
+  const rmkt = [
+    showSms ? `RMKT SMS: ${fmt(b.rmktSms)}` : null,
+    showEmail ? `RMKT Email: ${fmt(b.rmktEmail)}` : null,
+  ]
+    .filter(Boolean)
+    .join(" | ");
+
+  return (
+    <div className="space-y-0.5">
+      <ChannelSub sms={fmt(b.sms)} email={fmt(b.email)} showSms={showSms} showEmail={showEmail} />
+      {rmkt && <div>{rmkt}</div>}
+    </div>
+  );
 }
 
 /**
@@ -134,12 +117,9 @@ function DashboardPage() {
 
   const pct1 = (v: number) => formatPercent(v, 1);
 
-  // Taxa de conversão: filtros com carrinho (Todos, SMS, Email) usam carrinhos abandonados como base;
-  // filtros com Remarketing usam os leads que receberam o remarketing.
-  const taxaSms = active.has("sms");
-  const taxaEmail = active.has("email");
-  const taxaRmktSms = active.has("rmktSms");
-  const taxaRmktEmail = active.has("rmktEmail");
+  // O filtro de canal vale para o carrinho e para o remarketing daquele canal
+  const showSms = active.has("sms");
+  const showEmail = active.has("email");
 
   return (
     <AppLayout title="Dashboard">
@@ -162,7 +142,14 @@ function DashboardPage() {
             icon={Send}
             loading={loading}
             value={formatNumber(m.disparosFeitos.total)}
-            subInfo={<BreakdownSub b={m.disparosFeitos} active={active} fmt={formatNumber} />}
+            subInfo={
+              <ChannelSub
+                sms={formatNumber(m.disparosFeitos.sms)}
+                email={formatNumber(m.disparosFeitos.email)}
+                showSms={showSms}
+                showEmail={showEmail}
+              />
+            }
           />
           <MetricCard
             label="Vendas Recuperadas"
@@ -170,7 +157,9 @@ function DashboardPage() {
             variant="brand"
             loading={loading}
             value={formatNumber(m.vendasRecuperadas.total)}
-            subInfo={<BreakdownSub b={m.vendasRecuperadas} active={active} fmt={formatNumber} />}
+            subInfo={
+              <RecoveredSub b={m.vendasRecuperadas} fmt={formatNumber} showSms={showSms} showEmail={showEmail} />
+            }
           />
           <MetricCard
             label="Taxa de Conversão"
@@ -178,27 +167,12 @@ function DashboardPage() {
             loading={loading}
             value={pct1(m.taxaConversao.total)}
             subInfo={
-              taxaSms || taxaEmail ? (
-                <div className="space-y-0.5">
-                  <ChannelSub
-                    sms={pct1(m.taxaConversao.sms)}
-                    email={pct1(m.taxaConversao.email)}
-                    showSms={taxaSms}
-                    showEmail={taxaEmail}
-                  />
-                  {(taxaRmktSms || taxaRmktEmail) && m.rmktLeads.total > 0 && (
-                    <div>RMKT: {pct1(m.taxaConversao.rmkt)}</div>
-                  )}
-                </div>
-              ) : (
-                <ChannelSub
-                  prefix="RMKT — "
-                  sms={pct1(m.taxaConversao.rmktSms)}
-                  email={pct1(m.taxaConversao.rmktEmail)}
-                  showSms={taxaRmktSms}
-                  showEmail={taxaRmktEmail}
-                />
-              )
+              <ChannelSub
+                sms={pct1(m.taxaConversao.sms)}
+                email={pct1(m.taxaConversao.email)}
+                showSms={showSms}
+                showEmail={showEmail}
+              />
             }
           />
           <MetricCard
@@ -206,7 +180,14 @@ function DashboardPage() {
             icon={Receipt}
             loading={loading}
             value={formatCurrency(m.ticketMedio.total)}
-            subInfo={<BreakdownSub b={m.ticketMedio} active={active} fmt={formatCurrency} />}
+            subInfo={
+              <ChannelSub
+                sms={formatCurrency(m.ticketMedio.sms)}
+                email={formatCurrency(m.ticketMedio.email)}
+                showSms={showSms}
+                showEmail={showEmail}
+              />
+            }
           />
         </div>
 
@@ -217,7 +198,9 @@ function DashboardPage() {
             variant="brand"
             loading={loading}
             value={formatCurrency(m.receitaRecuperada.total)}
-            subInfo={<BreakdownSub b={m.receitaRecuperada} active={active} fmt={formatCurrency} />}
+            subInfo={
+              <RecoveredSub b={m.receitaRecuperada} fmt={formatCurrency} showSms={showSms} showEmail={showEmail} />
+            }
           />
           <MetricCard
             label="Comissão Lumix"
@@ -236,6 +219,7 @@ function DashboardPage() {
           />
         </div>
 
+        <RemarketingCard data={m.remarketing} loading={loading} showSms={showSms} showEmail={showEmail} />
         <SequenceTable />
         <RecoveryChart />
         <LeadsTable />

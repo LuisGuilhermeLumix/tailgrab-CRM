@@ -17,6 +17,21 @@ export interface Breakdown {
   rmktEmail: number
 }
 
+/** Faturamento do FRONT no período, separado por order_type, e a recuperação sobre ele */
+export interface FrontRevenue {
+  total:             number // $ de todas as vendas FRONT
+  recorrencia:       number // $ das FRONT com order_type = 'subscription'
+  novas:             number // $ das FRONT com order_type = 'new_order'
+  semClass:          number // $ das FRONT sem order_type (vendas anteriores a 09/11/2026)
+  totalVendas:       number
+  recorrenciaVendas: number
+  novasVendas:       number
+  semClassVendas:    number
+  recuperado:        number // receita recuperada (SMS + EMAIL + RMKT) respeitando o filtro de canal
+  pctSobreTotal:     number // recuperado / total * 100
+  pctSobreNovas:     number // recuperado / novas * 100 (0 quando não há vendas novas)
+}
+
 export interface DashboardMetrics {
   carrinhosAbandonados: number // ignora RMKT
   disparosFeitos:       Breakdown
@@ -24,11 +39,17 @@ export interface DashboardMetrics {
   taxaConversao:        Breakdown
   ticketMedio:          Breakdown
   receitaRecuperada:    Breakdown
-  comissaoLumix:          number // 13% da receita total (recuperada + RMKT)
-  faturamentoSobFrontPct: number // (receita recuperada + RMKT) / receita FRONT * 100
+  comissaoLumix:        number // 13% da receita total (recuperada + RMKT)
+  front:                FrontRevenue
 }
 
 const zeroBreakdown = (): Breakdown => ({ total: 0, sms: 0, email: 0, rmktSms: 0, rmktEmail: 0 })
+
+const zeroFront = (): FrontRevenue => ({
+  total: 0, recorrencia: 0, novas: 0, semClass: 0,
+  totalVendas: 0, recorrenciaVendas: 0, novasVendas: 0, semClassVendas: 0,
+  recuperado: 0, pctSobreTotal: 0, pctSobreNovas: 0,
+})
 
 const zero: DashboardMetrics = {
   carrinhosAbandonados: 0,
@@ -38,7 +59,7 @@ const zero: DashboardMetrics = {
   ticketMedio:       zeroBreakdown(),
   receitaRecuperada: zeroBreakdown(),
   comissaoLumix: 0,
-  faturamentoSobFrontPct: 0,
+  front: zeroFront(),
 }
 
 const CATEGORIES: SaleCategory[] = ['sms', 'email', 'rmktSms', 'rmktEmail']
@@ -105,7 +126,7 @@ export function useMetrics() {
 
         const frontPromise = supabase
           .from('tailgrab_nutra_eua_CRM')
-          .select('"($)"')
+          .select('"($)", order_type')
           .gte('created_at', from).lte('created_at', to)
           .eq('Event', 'order_paid')
           .eq('utm_source', 'FRONT')
@@ -122,6 +143,7 @@ export function useMetrics() {
         ])
 
         if (salesRes.error) throw salesRes.error
+        if (frontRes.error) throw frontRes.error
 
         if (cancelled) return
 
@@ -169,9 +191,28 @@ export function useMetrics() {
         // 13% sobre a receita total (recuperada + RMKT) permitida pelo filtro
         const comissao = totalReceita * 0.13
 
-        const frontSales  = (frontRes.data ?? []) as any[]
-        const frontTotal  = frontSales.reduce((acc, r) => acc + parseDollar(r['($)']), 0)
-        const faturamentoPct = frontTotal > 0 ? (totalReceita / frontTotal) * 100 : 0
+        // FRONT separado por order_type: recorrência (subscription) x vendas novas (new_order).
+        // order_type vazio = venda anterior a 09/11/2026, quando o n8n ainda não classificava.
+        const front = zeroFront()
+        ;((frontRes.data ?? []) as any[]).forEach((r) => {
+          const valor = parseDollar(r['($)'])
+          const tipo  = String(r.order_type ?? '').trim().toLowerCase()
+          front.total += valor
+          front.totalVendas++
+          if (tipo === 'subscription') {
+            front.recorrencia += valor
+            front.recorrenciaVendas++
+          } else if (tipo === 'new_order') {
+            front.novas += valor
+            front.novasVendas++
+          } else {
+            front.semClass += valor
+            front.semClassVendas++
+          }
+        })
+        front.recuperado    = totalReceita
+        front.pctSobreTotal = front.total > 0 ? (totalReceita / front.total) * 100 : 0
+        front.pctSobreNovas = front.novas > 0 ? (totalReceita / front.novas) * 100 : 0
 
         setMetrics({
           carrinhosAbandonados,
@@ -195,7 +236,7 @@ export function useMetrics() {
             rmktEmail: taxa(vendas.rmktEmail, cartEmail),
           },
           comissaoLumix: comissao,
-          faturamentoSobFrontPct: faturamentoPct,
+          front,
         })
       } catch (e: any) {
         if (!cancelled) setError(e.message ?? 'Erro ao buscar dados')

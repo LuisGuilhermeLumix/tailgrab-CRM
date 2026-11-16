@@ -1,14 +1,13 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Send, TrendingUp, Target, Receipt, DollarSign, Wallet, ShoppingCart, BadgeDollarSign } from "lucide-react";
-import { useState } from "react";
 import { AppLayout } from "@/components/AppLayout";
 import { MetricCard } from "@/components/MetricCard";
+import { SequenceTable } from "@/components/SequenceTable";
 import { RecoveryChart } from "@/components/RecoveryChart";
 import { LeadsTable } from "@/components/LeadsTable";
-import { CostsModal } from "@/components/CostsModal";
-import { useMetrics, type Breakdown } from "@/hooks/useMetrics";
+import { useMetrics, type Breakdown, type FrontRevenue } from "@/hooks/useMetrics";
 import { useFilters, getActiveCategories, type SaleCategory } from "@/hooks/useFilters";
-import { formatCurrency, formatNumber, formatPercent } from "@/lib/format";
+import { formatCurrency, formatCurrencyShort, formatNumber, formatPercent } from "@/lib/format";
 
 export const Route = createFileRoute("/dashboard")({
   head: () => ({
@@ -64,8 +63,48 @@ function BreakdownSub({
   );
 }
 
+/**
+ * Rodapé do card "Faturamento do Front":
+ *   Recorrência: $X (n) | Novas: $Y (n)
+ *   $Z sem classificação (...)          ← só quando há vendas sem order_type no período
+ *   RECUPERAÇÃO SOBRE O FRONT
+ *   1.55% do total   4.18% das vendas novas
+ */
+function FrontSub({ f }: { f: FrontRevenue }) {
+  return (
+    <div>
+      <div>
+        Recorrência: {formatCurrencyShort(f.recorrencia)} ({formatNumber(f.recorrenciaVendas)}) | Novas:{" "}
+        {formatCurrencyShort(f.novas)} ({formatNumber(f.novasVendas)})
+      </div>
+      {f.semClass > 0 && (
+        <div className="mt-0.5 text-[11px]">
+          {formatCurrencyShort(f.semClass)} sem classificação (vendas anteriores a 09/11/2026)
+        </div>
+      )}
+
+      <div className="mt-4 text-[11px] font-semibold uppercase tracking-[0.1em] text-[#777]">
+        Recuperação sobre o front
+      </div>
+      <div className="mt-1.5 flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-6">
+        <div>
+          <span className="text-lg font-bold tracking-[-0.02em] text-white">
+            {formatPercent(f.pctSobreTotal, 2)}
+          </span>{" "}
+          do total
+        </div>
+        <div>
+          <span className="text-lg font-bold tracking-[-0.02em] text-[#80d7f8]">
+            {f.novas > 0 ? formatPercent(f.pctSobreNovas, 2) : "—"}
+          </span>{" "}
+          das vendas novas
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function DashboardPage() {
-  const [costsOpen, setCostsOpen] = useState(false);
   const { metrics: m, loading } = useMetrics();
   const { channels } = useFilters();
   const active = getActiveCategories(channels);
@@ -132,21 +171,18 @@ function DashboardPage() {
             subInfo="13% sobre receita recuperada + remarketing no período"
           />
           <MetricCard
-            label="Faturamento Sob o Front"
+            label="Faturamento do Front"
             icon={Wallet}
             loading={loading}
-            value={formatPercent(m.faturamentoSobFrontPct, 2)}
-            subInfo="Recuperado + remarketing vs. faturamento do front orgânico"
-            editable
-            onEdit={() => setCostsOpen(true)}
+            value={formatCurrency(m.front.total)}
+            subInfo={<FrontSub f={m.front} />}
           />
         </div>
 
+        <SequenceTable />
         <RecoveryChart />
         <LeadsTable />
       </div>
-
-      <CostsModal open={costsOpen} onClose={() => setCostsOpen(false)} />
     </AppLayout>
   );
 }

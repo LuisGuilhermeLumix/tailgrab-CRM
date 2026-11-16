@@ -12,7 +12,10 @@ export interface LeadRow {
   number: string
   email: string
   product: string
+  kit: number | null
   channel: 'SMS' | 'Email'
+  /** sequence_step bruto (SMS_AC_01, EMAIL_AC_02, SMS_RMKT_03...) ou '' quando não identificado */
+  sequenceStep: string
   value: number
   status: LeadStatus
 }
@@ -67,7 +70,7 @@ export function useLeads(tab: 'Todos' | 'SMS' | 'Email', search: string, page: n
 
         let q = supabase
           .from('tailgrab_nutra_eua_CRM')
-          .select('id, created_at, name, number, email, product, utm_source, "($)"')
+          .select('id, created_at, name, number, email, product, utm_source, sequence_step, kit, "($)"')
           .gte('created_at', from)
           .lte('created_at', to)
           .eq('Event', 'order_paid')
@@ -94,7 +97,9 @@ export function useLeads(tab: 'Todos' | 'SMS' | 'Email', search: string, page: n
             number:  r.number  ?? '—',
             email:   r.email   ?? '—',
             product: r.product ?? '—',
+            kit:     r.kit === null || r.kit === undefined ? null : Number(r.kit),
             channel: c.canal,
+            sequenceStep: r.sequence_step ?? '',
             value:   parseDollar(r['($)']),
             status:  c.status,
           }))

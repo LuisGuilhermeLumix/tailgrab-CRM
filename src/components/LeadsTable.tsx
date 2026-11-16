@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, Inbox, Search } from "lucide-react";
 import { useLeads, LeadRow } from "@/hooks/useLeads";
-import { formatCurrency, formatDateLong } from "@/lib/format";
+import { formatCurrency, formatDateLong, formatSequenceStep } from "@/lib/format";
+
+const HEADERS = ["Data", "Nome", "Telefone", "Email", "Produto", "Kit", "Canal", "Mensagem", "Valor", "Status"];
 
 export function LeadsTable() {
   const [tab, setTab] = useState<"Todos" | "SMS" | "Email">("Todos");
@@ -56,24 +58,22 @@ export function LeadsTable() {
         <table className="w-full text-sm">
           <thead>
             <tr className="bg-[#0a0a0a]">
-              {["Data", "Nome", "Telefone", "Email", "Produto", "Canal", "Valor", "Status"].map(
-                (h) => (
-                  <th
-                    key={h}
-                    className="text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-[#555] px-4 py-3"
-                  >
-                    {h}
-                  </th>
-                ),
-              )}
+              {HEADERS.map((h) => (
+                <th
+                  key={h}
+                  className="text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-[#555] px-4 py-3"
+                >
+                  {h}
+                </th>
+              ))}
             </tr>
           </thead>
           <tbody>
             {loading ? (
               Array.from({ length: 8 }).map((_, i) => (
                 <tr key={i} className="border-b border-[#0f0f0f]">
-                  {Array.from({ length: 8 }).map((_, j) => (
-                    <td key={j} className="px-4 py-3.5">
+                  {HEADERS.map((h) => (
+                    <td key={h} className="px-4 py-3.5">
                       <div className="h-4 rounded animate-pulse bg-white/[0.04]" />
                     </td>
                   ))}
@@ -81,7 +81,7 @@ export function LeadsTable() {
               ))
             ) : pageData.length === 0 ? (
               <tr>
-                <td colSpan={8} className="py-16 text-center">
+                <td colSpan={HEADERS.length} className="py-16 text-center">
                   <Inbox size={48} className="mx-auto text-[#333] mb-3" />
                   <div className="text-sm text-[#444]">Nenhum lead encontrado</div>
                 </td>
@@ -117,6 +117,11 @@ export function LeadsTable() {
               </div>
               <div className="text-xs text-[#888] font-mono truncate">{lead.email}</div>
               <div className="text-xs text-[#666]">{lead.product}</div>
+              <div className="text-xs text-[#666]">
+                Mensagem: <span className="text-[#aaa]">{formatSequenceStep(lead.sequenceStep)}</span>
+                {" · "}
+                Kit: <span className="text-[#aaa]">{lead.kit ?? "—"}</span>
+              </div>
               <div className="flex items-center justify-between pt-1">
                 <span className="text-[11px] text-[#555]">{formatDateLong(lead.date)}</span>
                 <div className="flex items-center gap-2">
@@ -162,8 +167,12 @@ function LeadRowItem({ lead }: { lead: LeadRow }) {
       <td className="px-4 py-3.5 text-[#aaa] font-mono text-xs">{lead.number}</td>
       <td className="px-4 py-3.5 text-[#ddd]">{lead.email}</td>
       <td className="px-4 py-3.5 text-[#aaa]">{lead.product}</td>
+      <td className="px-4 py-3.5 text-[#aaa]">{lead.kit ?? "—"}</td>
       <td className="px-4 py-3.5">
         <ChannelBadge channel={lead.channel} />
+      </td>
+      <td className="px-4 py-3.5 text-[#aaa] whitespace-nowrap">
+        {formatSequenceStep(lead.sequenceStep)}
       </td>
       <td className="px-4 py-3.5 text-white font-medium">
         {formatCurrency(lead.value)}

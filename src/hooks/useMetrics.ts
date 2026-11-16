@@ -240,10 +240,12 @@ export async function loadMetrics(
   front.pctSobreNovas = front.novas > 0 ? (totalReceita / front.novas) * 100 : 0
 
   // Taxa de conversão.
-  // Filtro com carrinho (Todos, SMS, Email, SMS + Email): vendas recuperadas / carrinhos abandonados,
-  // na base do filtro (só SMS → carrinhos SMS; só Email → carrinhos Email; os dois → total).
+  // Filtro com carrinho (Todos, SMS, Email, SMS + Email): vendas de carrinho (SMS + Email) / carrinhos
+  // abandonados, na base do filtro (só SMS → carrinhos SMS; só Email → carrinhos Email; os dois → total).
+  // Vendas de remarketing NÃO entram nesse número: no filtro Todos elas aparecem só no rodapé (RMKT: X%).
   // Filtro com Remarketing: vendas de remarketing / leads que receberam o remarketing do canal.
   const cartAtivo  = active.has('sms') || active.has('email')
+  const vendasCart = vendas.sms + vendas.email
   const vendasRmkt = vendas.rmktSms + vendas.rmktEmail
   const baseCart =
     active.has('sms') && active.has('email') ? carrinhosAbandonados.total
@@ -270,7 +272,7 @@ export async function loadMetrics(
       rmktEmail: ticket(vendas.rmktEmail, receita.rmktEmail),
     },
     taxaConversao: {
-      total:     cartAtivo ? taxa(totalVendas, baseCart) : taxa(vendasRmkt, baseRmkt),
+      total:     cartAtivo ? taxa(vendasCart, baseCart) : taxa(vendasRmkt, baseRmkt),
       sms:       taxa(vendas.sms,       carrinhosAbandonados.sms),
       email:     taxa(vendas.email,     carrinhosAbandonados.email),
       rmkt:      taxa(vendasRmkt,       baseRmkt),

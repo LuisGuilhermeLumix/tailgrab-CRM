@@ -6,6 +6,7 @@ import {
 } from './useFilters'
 import { startOfDayUTC, endOfDayUTC } from '@/lib/dates'
 import { fetchEventRows, parseRmktEvent, RMKT_EVENTS_LIKE } from '@/lib/leadEvents'
+import { normalizeStep } from '@/lib/sources'
 
 function parseDollar(val: any): number {
   if (val === null || val === undefined || val === '') return 0
@@ -39,29 +40,31 @@ export interface SequenceRow {
 }
 
 interface CartStep {
-  key:      string // igual ao sequence_step da venda (SMS_AC_01)
-  event:    string // Event do disparo (abandoned_cart_01_SMS)
+  key:      string // chave canônica do sequence_step (SMS_AC_01, EMAIL_AC_02, EMAIL_ACT_01) — ver lib/sources.ts
+  event:    string | null // Event do disparo (abandoned_cart_01_SMS); null = disparo fora do n8n (ActiveCampaign)
   label:    string
   channel:  SequenceChannel
   category: SaleCategory
 }
 
-const step = (channel: SequenceChannel, n: number): CartStep => {
+const step = (channel: SequenceChannel, n: number, platform: 'REPO' | 'ACT' = 'REPO'): CartStep => {
   const num  = String(n).padStart(2, '0')
   const code = channel === 'SMS' ? 'SMS' : 'EMAIL'
+  const act  = channel === 'Email' && platform === 'ACT'
   return {
-    key:      `${code}_AC_${num}`,
-    event:    `abandoned_cart_${num}_${code}`,
-    label:    `${channel} ${num}`,
+    key:      act ? `EMAIL_ACT_${num}` : `${code}_AC_${num}`,
+    event:    act ? null : `abandoned_cart_${num}_${code}`,
+    label:    act ? `Email AC ${num}` : `${channel} ${num}`,
     channel,
     category: channel === 'SMS' ? 'sms' : 'email',
   }
 }
 
-/** Sequência de carrinho abandonado: sempre aparece, mesmo sem venda */
+/** Sequência de carrinho abandonado: sempre aparece, mesmo sem venda (e-mail Reportana e e-mail ActiveCampaign separados) */
 const CART_STEPS: CartStep[] = [
   step('SMS', 1), step('SMS', 2), step('SMS', 3),
   step('Email', 1), step('Email', 2), step('Email', 3),
+  step('Email', 1, 'ACT'), step('Email', 2, 'ACT'), step('Email', 3, 'ACT'),
 ]
 const CART_STEP_KEYS = new Set(CART_STEPS.map((s) => s.key))
 
@@ -107,17 +110,14 @@ function rmktDraft(code: 'SMS' | 'EMAIL', num: string): Draft {
  * Remarketing sem número (SMS_RMKT) conta como a mensagem 01.
  */
 function identify(sequenceStep: unknown, cat: SaleCategory): { key: string; code: 'SMS' | 'EMAIL'; num: string } | null {
-  const m = String(sequenceStep ?? '').trim().toUpperCase().match(/^(SMS|EMAIL)_(AC|RMKT)(?:_(\d+))?/)
-  if (!m) return null
-  if (m[2] === 'AC' && !m[3]) return null
+  const n = normalizeStep(String(sequenceStep ?? ''))
+  if (!n) return null
   const stepCat: SaleCategory =
-    m[2] === 'AC' ? (m[1] === 'SMS' ? 'sms' : 'email') : (m[1] === 'SMS' ? 'rmktSms' : 'rmktEmail')
+    n.kind === 'AC' ? (n.channel === 'SMS' ? 'sms' : 'email') : (n.channel === 'SMS' ? 'rmktSms' : 'rmktEmail')
   if (stepCat !== cat) return null
-  const num = (m[3] ?? '1').padStart(2, '0')
-  const key = `${m[1]}_${m[2]}_${num}`
   // Mensagem de carrinho fora da sequência fixa (ex.: EMAIL_AC_04) também vai para "Sem identificação"
-  if (m[2] === 'AC' && !CART_STEP_KEYS.has(key)) return null
-  return { key, code: m[1] as 'SMS' | 'EMAIL', num }
+  if (n.kind === 'AC' && !CART_STEP_KEYS.has(n.key)) return null
+  return { key: n.key, code: n.channel, num: n.num }
 }
 
 /** Busca e monta as linhas da tabela "Desempenho por mensagem" para o período e o filtro de canal */
@@ -134,13 +134,15 @@ export async function loadSequenceRows(
   // Disparos de carrinho: uma contagem por evento (head) para não bater no limite de linhas
   const steps = CART_STEPS.filter((s) => active.has(s.category))
   const countPromises = steps.map((s) =>
-    supabase
-      .from('tailgrab_nutra_eua_CRM')
-      .select('id', { count: 'exact', head: true })
-      .gte('created_at', from).lte('created_at', to)
-      // carrinho normal + carrinho de recompra da mesma mensagem (recompra_01_SMS)
-      .in('Event', [s.event, s.event.replace('abandoned_cart_', 'recompra_')])
-      .or('ignorar_envio.is.null,ignorar_envio.eq.false'),
+    s.event === null
+      ? Promise.resolve({ count: null as number | null, error: null })
+      : supabase
+          .from('tailgrab_nutra_eua_CRM')
+          .select('id', { count: 'exact', head: true })
+          .gte('created_at', from).lte('created_at', to)
+          // carrinho normal + carrinho de recompra da mesma mensagem (recompra_01_SMS)
+          .in('Event', [s.event, s.event.replace('abandoned_cart_', 'recompra_')])
+          .or('ignorar_envio.is.null,ignorar_envio.eq.false'),
   )
 
   // Disparos de remarketing: traz os Events rmkt_NN_CANAL do período e conta por mensagem
@@ -165,7 +167,8 @@ export async function loadSequenceRows(
   steps.forEach((s, i) => {
     map.set(s.key, {
       key: s.key, label: s.label, channel: s.channel, kind: 'cart',
-      disparos: countRes[i].count ?? 0,
+      // disparo feito fora do n8n (ActiveCampaign) não tem contagem: fica "—"
+      disparos: s.event === null ? null : (countRes[i].count ?? 0),
       vendas: 0, conversao: 0, receita: 0, kit1: 0, kit2: 0, kit3: 0,
       group: GROUP_ORDER[s.category], order: i,
     })

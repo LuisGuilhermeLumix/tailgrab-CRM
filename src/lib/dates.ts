@@ -51,3 +51,22 @@ export function getDaysInRange(fromStr: string, toStr: string): string[] {
   }
   return days
 }
+
+/**
+ * As tabelas do Supabase REC (CRM, sms_US, leads…) gravam created_at com
+ * `timezone('America/Sao_Paulo', now())`: é o horário de Brasília com rótulo +00,
+ * ou seja, 3h atrás do instante real. Use isto antes de mostrar hora na tela.
+ */
+export const REC_DB_OFFSET_MS = 3 * 60 * 60 * 1000
+
+export function recDbToDate(ts: string): Date {
+  return new Date(new Date(ts).getTime() + REC_DB_OFFSET_MS)
+}
+
+/** "15/12 14:03" no fuso do navegador, a partir de um created_at das tabelas REC */
+export function formatRecDateTime(ts: string): string {
+  const d = recDbToDate(ts)
+  const date = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })
+  const time = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })
+  return `${date} ${time}`
+}

@@ -3,17 +3,13 @@ import { ChevronDown, ChevronLeft, ChevronRight, Download, Inbox, Search } from 
 import type { DisparoRow, DisparosLocalFilters } from "@/hooks/useDisparos";
 import { MESSAGE_OPTIONS } from "@/lib/offers";
 import { formatCurrency } from "@/lib/format";
+import { formatRecDateTime, recDbToDate } from "@/lib/dates";
 
 const HEADERS = ["Data / hora", "Lead", "Canal", "Mensagem", "Produto", "Kit", "Desconto", "Valor da oferta"];
 
 const CHANNEL_COLOR = { SMS: "#80d7f8", EMAIL: "#e65ff5" } as const;
 
-function formatDateTime(iso: string) {
-  const d = new Date(iso);
-  const date = d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
-  const time = d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-  return `${date} ${time}`;
-}
+const formatDateTime = formatRecDateTime;
 
 function formatPhone(n: string) {
   const d = n.replace(/\D/g, "");
@@ -156,7 +152,7 @@ function exportCsv(rows: DisparoRow[]) {
   };
   const lines = rows.map((r) =>
     [
-      new Date(r.date).toLocaleString("pt-BR"),
+      recDbToDate(r.date).toLocaleString("pt-BR"),
       r.name, r.number, r.email,
       r.parsed.channel === "SMS" ? "SMS" : "Email",
       r.parsed.label, r.recompra ?? "", r.event, r.product, r.kit ?? "",

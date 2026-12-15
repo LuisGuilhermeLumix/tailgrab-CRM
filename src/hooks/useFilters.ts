@@ -98,8 +98,8 @@ export function getUtmFilter(channels: ChannelOption[]): UtmKey[] {
 export function utmOrClause(keys: UtmKey[]): string {
   return keys
     .map((k) => {
-      // Email tradicional: 'EMAIL' exato (dados atuais) + 'EMAIL_AC_*' (novo padrão). Dentro do .or() o wildcard é '*'
-      if (k === 'EMAIL_AC') return 'utm_source.eq.EMAIL,utm_source.like.EMAIL_AC_*'
+      // E-mail: 'EMAIL' (Reportana) + 'EMAIL_ACT' (ActiveCampaign) + 'EMAIL_AC_*' (padrão antigo). Dentro do .or() o wildcard é '*'
+      if (k === 'EMAIL_AC') return 'utm_source.eq.EMAIL,utm_source.eq.EMAIL_ACT,utm_source.like.EMAIL_AC_*'
       return `utm_source.eq.${k}`
     })
     .join(',')
@@ -111,7 +111,8 @@ export function classifyUtm(utm: string | null | undefined): SaleCategory | null
   if (utm === 'SMS')        return 'sms'
   if (utm === 'SMS_RMKT')   return 'rmktSms'
   if (utm === 'EMAIL_RMKT') return 'rmktEmail'
-  if (utm === 'EMAIL' || utm.startsWith('EMAIL_AC_')) return 'email'
+  // EMAIL = Reportana, EMAIL_ACT = ActiveCampaign (as duas contam como canal e-mail; a tabela por mensagem separa)
+  if (utm === 'EMAIL' || utm === 'EMAIL_ACT' || utm.startsWith('EMAIL_AC_')) return 'email'
   return null
 }
 

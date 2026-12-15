@@ -1,10 +1,11 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
-import { LayoutDashboard, Route as RouteIcon, LogOut, Send } from "lucide-react";
+import { LayoutDashboard, Route as RouteIcon, LogOut, Send, Users } from "lucide-react";
 import { Logo } from "./Logo";
 import { useAuth } from "@/hooks/useAuth";
 
 const navItems = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { to: "/leads", label: "Leads", icon: Users },
   { to: "/disparos", label: "Disparos", icon: Send },
   { to: "/tracking", label: "Tracking Codes", icon: RouteIcon },
 ] as const;

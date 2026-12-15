@@ -18,16 +18,22 @@ export interface ParsedEvent {
   num: string
   /** Rótulo curto: "SMS 01", "Email 02", "RMKT SMS", "RMKT Email 02" */
   label: string
+  /** true quando o disparo é de carrinho de recompra (Event recompra_0N_CANAL) */
+  recompra: boolean
 }
 
-/** abandoned_cart_01_SMS → SMS 01 · rmkt_02_EMAIL → RMKT Email 02. Fora do padrão → null */
+/**
+ * abandoned_cart_01_SMS → SMS 01 · recompra_02_SMS → SMS 02 (recompra) · rmkt_02_EMAIL → RMKT Email 02.
+ * Fora do padrão → null. A recompra usa os mesmos links e descontos da sequência de carrinho.
+ */
 export function parseEvent(event: string | null | undefined): ParsedEvent | null {
   const raw = String(event ?? '').trim()
-  let m = raw.match(/^abandoned_cart_(\d+)_(SMS|EMAIL)$/i)
+  let m = raw.match(/^(abandoned_cart|recompra)_(\d+)_(SMS|EMAIL)$/i)
   if (m) {
-    const num = m[1].padStart(2, '0')
-    const channel = m[2].toUpperCase() as Channel
-    return { channel, kind: 'AC', num, label: `${channel === 'SMS' ? 'SMS' : 'Email'} ${num}` }
+    const num = m[2].padStart(2, '0')
+    const channel = m[3].toUpperCase() as Channel
+    const recompra = m[1].toLowerCase() === 'recompra'
+    return { channel, kind: 'AC', num, label: `${channel === 'SMS' ? 'SMS' : 'Email'} ${num}`, recompra }
   }
   m = raw.match(/^rmkt_(\d+)_(SMS|EMAIL)$/i)
   if (m) {
@@ -35,7 +41,7 @@ export function parseEvent(event: string | null | undefined): ParsedEvent | null
     const channel = m[2].toUpperCase() as Channel
     const label =
       channel === 'SMS' ? (num === '01' ? 'RMKT SMS' : `RMKT SMS ${num}`) : `RMKT Email ${num}`
-    return { channel, kind: 'RMKT', num, label }
+    return { channel, kind: 'RMKT', num, label, recompra: false }
   }
   return null
 }
@@ -139,12 +145,16 @@ export function offerValue(
   return { discountPct: pct, basePrice: base, offerPrice: offer }
 }
 
-/** Opções fixas do filtro "Mensagem" da página de Disparos, na ordem de exibição */
-export const MESSAGE_OPTIONS: { value: string; label: string; events: string[] }[] = [
+/**
+ * Opções fixas do filtro "Mensagem" da página de Disparos, na ordem de exibição.
+ * `events` vazio = todas; `recompra: true` = só disparos de carrinho de recompra.
+ */
+export const MESSAGE_OPTIONS: { value: string; label: string; events: string[]; recompra?: boolean }[] = [
   { value: 'Todos',      label: 'Todas as mensagens', events: [] },
-  { value: 'SMS_01',     label: 'SMS 01',        events: ['abandoned_cart_01_SMS'] },
-  { value: 'SMS_02',     label: 'SMS 02',        events: ['abandoned_cart_02_SMS'] },
-  { value: 'SMS_03',     label: 'SMS 03',        events: ['abandoned_cart_03_SMS'] },
+  { value: 'RECOMPRA',   label: 'Recompra (todas)',   events: [], recompra: true },
+  { value: 'SMS_01',     label: 'SMS 01',        events: ['abandoned_cart_01_SMS', 'recompra_01_SMS'] },
+  { value: 'SMS_02',     label: 'SMS 02',        events: ['abandoned_cart_02_SMS', 'recompra_02_SMS'] },
+  { value: 'SMS_03',     label: 'SMS 03',        events: ['abandoned_cart_03_SMS', 'recompra_03_SMS'] },
   { value: 'EMAIL_01',   label: 'Email 01',      events: ['abandoned_cart_01_EMAIL'] },
   { value: 'EMAIL_02',   label: 'Email 02',      events: ['abandoned_cart_02_EMAIL'] },
   { value: 'EMAIL_03',   label: 'Email 03',      events: ['abandoned_cart_03_EMAIL'] },

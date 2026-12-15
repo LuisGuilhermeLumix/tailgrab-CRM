@@ -138,7 +138,8 @@ export async function loadSequenceRows(
       .from('tailgrab_nutra_eua_CRM')
       .select('id', { count: 'exact', head: true })
       .gte('created_at', from).lte('created_at', to)
-      .eq('Event', s.event)
+      // carrinho normal + carrinho de recompra da mesma mensagem (recompra_01_SMS)
+      .in('Event', [s.event, s.event.replace('abandoned_cart_', 'recompra_')])
       .or('ignorar_envio.is.null,ignorar_envio.eq.false'),
   )
 

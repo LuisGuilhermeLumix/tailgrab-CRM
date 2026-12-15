@@ -37,13 +37,23 @@ export function ChannelBadge({ channel }: { channel: "SMS" | "EMAIL" }) {
 function MessageBadge({ row }: { row: DisparoRow }) {
   const rmkt = row.parsed.kind === "RMKT";
   return (
-    <span
-      className={[
-        "inline-block rounded px-2 py-0.5 text-[11px] font-semibold border",
-        rmkt ? "border-[#e65ff5]/40 text-[#e65ff5]" : "border-[#2a2a2a] text-[#ccc]",
-      ].join(" ")}
-    >
-      {row.parsed.label}
+    <span className="inline-flex items-center gap-1.5">
+      <span
+        className={[
+          "inline-block rounded px-2 py-0.5 text-[11px] font-semibold border",
+          rmkt ? "border-[#e65ff5]/40 text-[#e65ff5]" : "border-[#2a2a2a] text-[#ccc]",
+        ].join(" ")}
+      >
+        {row.parsed.label}
+      </span>
+      {row.recompra !== null && (
+        <span
+          className="inline-block rounded px-2 py-0.5 text-[11px] font-semibold text-[#22c55e] bg-[#22c55e]/10"
+          title="Carrinho de cliente que já tinha comprado"
+        >
+          Recompra #{row.recompra}
+        </span>
+      )}
     </span>
   );
 }
@@ -139,7 +149,7 @@ const PRODUCT_OPTIONS = [
 ];
 
 function exportCsv(rows: DisparoRow[]) {
-  const head = ["data_hora", "nome", "telefone", "email", "canal", "mensagem", "evento", "produto", "kit", "desconto_pct", "preco_base", "valor_oferta"];
+  const head = ["data_hora", "nome", "telefone", "email", "canal", "mensagem", "recompra", "evento", "produto", "kit", "desconto_pct", "preco_base", "valor_oferta"];
   const esc = (v: unknown) => {
     const s = v === null || v === undefined ? "" : String(v);
     return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -149,7 +159,7 @@ function exportCsv(rows: DisparoRow[]) {
       new Date(r.date).toLocaleString("pt-BR"),
       r.name, r.number, r.email,
       r.parsed.channel === "SMS" ? "SMS" : "Email",
-      r.parsed.label, r.event, r.product, r.kit ?? "",
+      r.parsed.label, r.recompra ?? "", r.event, r.product, r.kit ?? "",
       r.discountPct ?? "", r.basePrice ?? "", r.offerPrice ?? "",
     ].map(esc).join(";"),
   );

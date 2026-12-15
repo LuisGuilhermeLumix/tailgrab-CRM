@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { Mail, MessageSquare, Radio, RefreshCw, Send, Tag } from "lucide-react";
+import { Mail, MessageSquare, Radio, RefreshCw, Repeat, Send, Tag } from "lucide-react";
 import { useState } from "react";
 import { AppLayout } from "@/components/AppLayout";
 import { MetricCard } from "@/components/MetricCard";
@@ -57,7 +57,7 @@ function DisparosPage() {
           </button>
         </div>
 
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
           <MetricCard label="Disparos" icon={Send} loading={loading} value={formatNumber(summary.total)} />
           <MetricCard
             label="SMS"
@@ -72,6 +72,13 @@ function DisparosPage() {
             value={<span className="text-[#e65ff5]">{formatNumber(summary.email)}</span>}
           />
           <MetricCard label="Remarketing" icon={Radio} loading={loading} value={formatNumber(summary.rmkt)} />
+          <MetricCard
+            label="Recompra"
+            icon={Repeat}
+            loading={loading}
+            value={<span className="text-[#22c55e]">{formatNumber(summary.recompra)}</span>}
+            subInfo="Carrinhos de quem já tinha comprado"
+          />
           <MetricCard
             label="Valor ofertado"
             icon={Tag}

@@ -55,8 +55,9 @@ export interface RemarketingMetrics {
 
 const CART_EVENT_SMS   = 'abandoned_cart_01_SMS'
 const CART_EVENT_EMAIL = 'abandoned_cart_01_EMAIL'
-/** 1º disparo de carrinho de recompra (cliente que já tinha comprado) — conta como carrinho e disparo SMS */
-const RECOMPRA_EVENT_SMS = 'recompra_01_SMS'
+/** 1º disparo de carrinho de recompra (cliente que já tinha comprado) — conta como carrinho e disparo do canal */
+const RECOMPRA_EVENT_SMS   = 'recompra_01_SMS'
+const RECOMPRA_EVENT_EMAIL = 'recompra_01_EMAIL'
 
 /** Conta leads únicos por canal a partir das linhas de disparo; linhas sem chave ou sem canal são ignoradas */
 function countLeads(rows: EventRow[], channelOf: (event: string) => 'sms' | 'email' | null): ChannelSplit {
@@ -131,14 +132,14 @@ export async function loadMetrics(
       .eq('ignorar_envio', false)
 
   // Carrinhos abandonados — leads únicos do 1º disparo (SMS e e-mail). NÃO entra RMKT.
-  const cartPromise = fetchEventRows(from, to, { in: [CART_EVENT_SMS, CART_EVENT_EMAIL, RECOMPRA_EVENT_SMS] })
+  const cartPromise = fetchEventRows(from, to, { in: [CART_EVENT_SMS, CART_EVENT_EMAIL, RECOMPRA_EVENT_SMS, RECOMPRA_EVENT_EMAIL] })
 
   // Leads que receberam o remarketing automático (Event rmkt_NN_CANAL)
   const rmktLeadsPromise = fetchEventRows(from, to, { like: RMKT_EVENTS_LIKE })
 
-  // Disparos tradicionais (abandoned_cart_XX_SMS / _EMAIL) + carrinhos de recompra (recompra_XX_SMS)
+  // Disparos tradicionais (abandoned_cart_XX_CANAL) + carrinhos de recompra (recompra_XX_CANAL)
   const smsDisparosPromise   = countBase().or('Event.ilike.*abandoned_cart*SMS*,Event.like.recompra_*_SMS')
-  const emailDisparosPromise = countBase().ilike('Event', '%abandoned_cart%EMAIL%')
+  const emailDisparosPromise = countBase().or('Event.ilike.*abandoned_cart*EMAIL*,Event.like.recompra_*_EMAIL')
 
   // Disparos de remarketing automático (rmkt_NN_SMS / rmkt_NN_EMAIL) — não começam com abandoned_cart
   const rmktSmsDisparosPromise   = countBase().like('Event', 'rmkt_%_SMS')
@@ -175,7 +176,8 @@ export async function loadMetrics(
   if (frontRes.error) throw frontRes.error
 
   const carrinhosAbandonados = countLeads(cartRows, (ev) =>
-    ev === CART_EVENT_SMS || ev === RECOMPRA_EVENT_SMS ? 'sms' : ev === CART_EVENT_EMAIL ? 'email' : null,
+    ev === CART_EVENT_SMS || ev === RECOMPRA_EVENT_SMS ? 'sms'
+      : ev === CART_EVENT_EMAIL || ev === RECOMPRA_EVENT_EMAIL ? 'email' : null,
   )
   const rmktLeads = countLeads(rmktRows, (ev) => {
     const parsed = parseRmktEvent(ev)

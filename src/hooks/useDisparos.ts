@@ -26,6 +26,7 @@ interface RawRow {
   kit: number | null
   ignorar_envio: boolean | null
   recompra: number | null
+  status: string | null
 }
 
 export interface DisparoRow {
@@ -41,6 +42,8 @@ export interface DisparoRow {
   kit: number | null
   /** Nº da recompra (1, 2, 3…) quando o disparo é de carrinho de cliente que já comprou; null nos demais */
   recompra: number | null
+  /** 'backfill' quando o disparo foi enviado por um workflow de backfill (fora do fluxo normal); null nos demais */
+  status: string | null
   discountPct: number | null
   basePrice: number | null
   offerPrice: number | null
@@ -53,6 +56,8 @@ export interface DisparosSummary {
   rmkt: number
   /** Disparos de carrinho de recompra (já contados em sms/email) */
   recompra: number
+  /** Disparos enviados por backfill (já contados em sms/email/rmkt) */
+  backfill: number
   /** Soma do valor ofertado nos disparos listados (só os que têm preço) */
   offered: number
 }
@@ -61,13 +66,14 @@ export interface DisparosLocalFilters {
   message: string
   kit: 'Todos' | '1' | '2' | '3'
   product: 'Todos' | 'TMC' | 'UBP'
+  origin: 'Todos' | 'normal' | 'backfill'
   search: string
 }
 
 export const PER_PAGE = 25
 const CHUNK = 1000
 const MAX_ROWS = 50000
-const SELECT = 'id, created_at, Event, name, number, email, product, amount, kit, ignorar_envio, recompra'
+const SELECT = 'id, created_at, Event, name, number, email, product, amount, kit, ignorar_envio, recompra, status'
 
 function toRow(r: RawRow): DisparoRow | null {
   const parsed = parseEvent(r.Event)
@@ -87,6 +93,7 @@ function toRow(r: RawRow): DisparoRow | null {
     product: productLabel(pk, r.product),
     kit,
     recompra: parsed.recompra ? (r.recompra ?? 1) : null,
+    status: (r.status ?? '').trim().toLowerCase() || null,
     discountPct: ov.discountPct,
     basePrice: ov.basePrice,
     offerPrice: ov.offerPrice,
@@ -206,6 +213,8 @@ export function useDisparos(local: DisparosLocalFilters, page: number) {
       if (msg?.recompra && !r.parsed.recompra) return false
       if (local.kit !== 'Todos' && String(r.kit ?? '') !== local.kit) return false
       if (local.product !== 'Todos' && r.productKey !== local.product) return false
+      if (local.origin === 'backfill' && r.status !== 'backfill') return false
+      if (local.origin === 'normal' && r.status === 'backfill') return false
       if (q) {
         const hitText =
           r.name.toLowerCase().includes(q) || r.email.toLowerCase().includes(q)
@@ -214,18 +223,19 @@ export function useDisparos(local: DisparosLocalFilters, page: number) {
       }
       return true
     })
-  }, [all, chKey, local.message, local.kit, local.product, local.search]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [all, chKey, local.message, local.kit, local.product, local.origin, local.search]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const summary = useMemo<DisparosSummary>(() => {
-    let sms = 0, email = 0, rmkt = 0, recompra = 0, offered = 0
+    let sms = 0, email = 0, rmkt = 0, recompra = 0, backfill = 0, offered = 0
     for (const r of filtered) {
       if (r.parsed.kind === 'RMKT') rmkt++
       else if (r.parsed.channel === 'SMS') sms++
       else email++
       if (r.parsed.recompra) recompra++
+      if (r.status === 'backfill') backfill++
       if (r.offerPrice) offered += r.offerPrice
     }
-    return { total: filtered.length, sms, email, rmkt, recompra, offered }
+    return { total: filtered.length, sms, email, rmkt, recompra, backfill, offered }
   }, [filtered])
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE))

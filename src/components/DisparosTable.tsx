@@ -50,6 +50,14 @@ function MessageBadge({ row }: { row: DisparoRow }) {
           Recompra #{row.recompra}
         </span>
       )}
+      {row.status === "backfill" && (
+        <span
+          className="inline-block rounded px-2 py-0.5 text-[11px] font-semibold text-[#f5a524] bg-[#f5a524]/10"
+          title="Enviado por workflow de backfill, fora do fluxo normal"
+        >
+          Backfill
+        </span>
+      )}
     </span>
   );
 }
@@ -143,9 +151,14 @@ const PRODUCT_OPTIONS = [
   { value: "TMC", label: "TMC" },
   { value: "UBP", label: "UBP" },
 ];
+const ORIGIN_OPTIONS = [
+  { value: "Todos", label: "Todos" },
+  { value: "normal", label: "Fluxo normal" },
+  { value: "backfill", label: "Backfill" },
+];
 
 function exportCsv(rows: DisparoRow[]) {
-  const head = ["data_hora", "nome", "telefone", "email", "canal", "mensagem", "recompra", "evento", "produto", "kit", "desconto_pct", "preco_base", "valor_oferta"];
+  const head = ["data_hora", "nome", "telefone", "email", "canal", "mensagem", "recompra", "origem", "evento", "produto", "kit", "desconto_pct", "preco_base", "valor_oferta"];
   const esc = (v: unknown) => {
     const s = v === null || v === undefined ? "" : String(v);
     return /[";\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -155,7 +168,7 @@ function exportCsv(rows: DisparoRow[]) {
       recDbToDate(r.date).toLocaleString("pt-BR"),
       r.name, r.number, r.email,
       r.parsed.channel === "SMS" ? "SMS" : "Email",
-      r.parsed.label, r.recompra ?? "", r.event, r.product, r.kit ?? "",
+      r.parsed.label, r.recompra ?? "", r.status ?? "normal", r.event, r.product, r.kit ?? "",
       r.discountPct ?? "", r.basePrice ?? "", r.offerPrice ?? "",
     ].map(esc).join(";"),
   );
@@ -211,6 +224,7 @@ export function DisparosTable({
           <Select label="Mensagem" value={filters.message} options={messageOptions} onChange={(v) => { setFilters({ message: v }); setPage(1); }} width="w-52" />
           <Select label="Kit" value={filters.kit} options={KIT_OPTIONS} onChange={(v) => { setFilters({ kit: v as DisparosLocalFilters["kit"] }); setPage(1); }} width="w-32" />
           <Select label="Produto" value={filters.product} options={PRODUCT_OPTIONS} onChange={(v) => { setFilters({ product: v as DisparosLocalFilters["product"] }); setPage(1); }} width="w-32" />
+          <Select label="Origem" value={filters.origin} options={ORIGIN_OPTIONS} onChange={(v) => { setFilters({ origin: v as DisparosLocalFilters["origin"] }); setPage(1); }} width="w-40" />
           <button
             onClick={() => exportCsv(allFiltered)}
             disabled={allFiltered.length === 0}

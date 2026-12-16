@@ -21,6 +21,7 @@ const INITIAL_FILTERS: DisparosLocalFilters = {
   message: "Todos",
   kit: "Todos",
   product: "Todos",
+  origin: "Todos",
   search: "",
 };
 
@@ -71,7 +72,13 @@ function DisparosPage() {
             loading={loading}
             value={<span className="text-[#e65ff5]">{formatNumber(summary.email)}</span>}
           />
-          <MetricCard label="Remarketing" icon={Radio} loading={loading} value={formatNumber(summary.rmkt)} />
+          <MetricCard
+            label="Remarketing"
+            icon={Radio}
+            loading={loading}
+            value={formatNumber(summary.rmkt)}
+            subInfo={summary.backfill ? `${formatNumber(summary.backfill)} via backfill` : undefined}
+          />
           <MetricCard
             label="Recompra"
             icon={Repeat}
